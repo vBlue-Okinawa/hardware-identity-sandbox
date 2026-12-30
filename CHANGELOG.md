@@ -6,7 +6,7 @@ All notable changes to Hardware Identity Sandbox. Version numbers match the appl
 
 ### Safety and test isolation
 
-- Added `isolation.py` with a fail-closed fixture boundary. Any `CleanerService(env=...)` must also pass `registry_reader` and now computes one narrow boundary from the temporary data folder and environment roots. Rules, custom paths, detected installs, backup folders and restore targets outside that boundary are ignored or refused.
+- Added `isolation.py` with a fail-closed fixture boundary. Any `CleanerService(env=...)` must also pass `registry_reader` and now computes one narrow boundary from the temporary data folder and environment roots. The boundary must be inside the system temporary folder in a unique subfolder; a fixture pointed at a permanent folder (for example Documents or a real game folder) raises `IsolationError`. Rules, custom paths, detected installs, backup folders and restore targets outside that boundary are ignored or refused.
 - Fixture backups record their isolation boundary. Backups belonging to another environment, or whose manifest paths leave the boundary, are never listed, restored, pruned or deleted. Legacy fixture backups without the field are accepted only when every root is inside the current boundary.
 - Real-host cleaning now requires explicit confirmation in the UI (`confirm_real_host=True` in the service API). The UI shows file count, size and locations in the confirmation dialog. A real-mode clean is refused when the cleaner backup folder is inside the system temporary folder, so temporary cleanup cannot delete real-file backups.
 - Added regression tests for the 1.3.0 audit incident: a fixture environment plus a registry entry pointing at an outside install produces no candidates and never touches outside files; env without a registry reader and broad/mixed fixture roots fail before the store is created.
@@ -40,8 +40,17 @@ All notable changes to Hardware Identity Sandbox. Version numbers match the appl
 
 ### Tests and documentation
 
-- Test suite grew from 154 to **176 tests**: new `tests/test_safety_backups.py` (19 tests), three new UI smoke tests (cleaner backups dialog metadata/selected restore/verify/delete, folder picker, encryption checkbox), an extended 150% DPI layout check for the new dialogs, and a previous-session-start recovery assertion.
+- Test suite grew from 154 to **181 tests**: new `tests/test_safety_backups.py` (24 tests), three new UI smoke tests (cleaner backups dialog metadata/selected restore/verify/delete, folder picker, encryption checkbox), an extended 150% DPI layout check for the new dialogs, and a previous-session-start recovery assertion. Final build ran all 181 tests in 16.208 s and produced `dist\HWIdentitySandbox.exe` (11,111,951 bytes, 10.6 MB).
 - Version 1.4.0 is used in `__init__.py`, `pyproject.toml`, `packaging/version_info.txt` and the documentation. Updated README, architecture, Cleaner, testing, QA report, vTPM notes, AGENTS and AI handover.
+
+### Independent audit follow-up
+
+- The independent audit ran only `ruff --select F,E9` and the unittest suite on isolated fixtures (no ad-hoc cleaner scripts, no real files or registry). It reported four defects; all are fixed and covered by tests.
+- Fixture boundary must now be inside the system temporary folder. A non-temp fixture boundary (for example a permanent game or Documents folder) raises `IsolationError` before any store or folder is created.
+- A missing or non-regular backup file is now an error. Missing items stay in the backup record and the backup folder is kept; a backup with errors and no remaining items becomes `needs_attention`, never `restored`.
+- Interrupted-cleanup rollback now trusts the backed-up plaintext size when an in-progress manifest has only a stale scan-time size (for example a log that grew). Completed and legacy backups still enforce manifest size; completed backups enforce SHA-256.
+- The Cleaner backups dialog now uses the UI-thread backup cache while a cleaner worker is busy instead of calling `list_backups()` on the UI thread, so opening it beside a scan/restore/verify/delete cannot freeze the window. A UI test checks this.
+- Manifest `transaction_id` must match its transaction folder name. Cleaner retention now measures stored backup bytes (including encryption overhead), falling back to content bytes for legacy manifests. The dialog integrity column now reads `SHA-256 recorded` (or `Legacy (size)`) and the detail text tells the user to run Verify all instead of implying the backup was already verified.
 
 ### Known limits in 1.4.0
 
