@@ -21,8 +21,9 @@ All notable changes to Hardware Identity Sandbox. Version numbers match the appl
 ### Tests and build
 
 - New `tests/test_ui_flow.py` with 9 tests: game cards, artwork, status badges, function explanations, independent cleaner run with verified backup and restore, cleaner flow cancellation, temporary profile lifecycle, persistent profile acknowledgement and persistence, management removal with backup, conflicting operation refusal and Robrun selection.
-- Full suite: 278 tests pass in 36.589 s during the final build. `ruff --check src tests --select F,E9` passes.
-- Final build: `dist\HWIdentitySandbox.exe` 15,191,821 bytes (14.5 MB), version 1.6.0. Packaged app verified from a copy outside the project folder: `--version`, headless diagnostics and mock-mode visual review with screenshots in `docs/screenshots/`.
+- Full suite: 279 tests pass in 37.222 s during the final build. `ruff --check src tests --select F,E9` passes.
+- Final build: `dist\HWIdentitySandbox.exe` 15,194,260 bytes (14.5 MB), version 1.6.0, SHA-256 `f2b439e43d0f82f891d9c9717fe8460806bf0824732d433e62155fce0fa40db7`. Distribution archive `dist\HWIdentitySandbox-1.6.0-win64.zip` 14,903,228 bytes, SHA-256 `182967f4c48260e69678e237ba9e1c82e3d050e9f357e492f87cb56a42225deb`. Packaged app verified from a copy outside the project folder: `--version`, headless diagnostics and mock-mode visual review with screenshots in `docs/screenshots/`.
+- Post-audit fixes: the persistent-profile risk warning now also guards the Advanced Workspace save/load and saved-profile backup restore paths; fixed literal backslash-n text in error boxes; the result screen refreshes after Close environment; custom folder changes refresh game installation status; the progress screen keeps completed stages and shows scan warnings.
 
 ### Distribution
 

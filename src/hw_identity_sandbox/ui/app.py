@@ -2017,6 +2017,7 @@ class SandboxApp(FlowMixin, tk.Tk):
                 window.destroy()
             except tk.TclError:
                 pass
+        self._refresh_game_status_after_folders()
 
     def _render_custom_paths(self) -> None:
         window = self._folder_window
@@ -2106,6 +2107,7 @@ class SandboxApp(FlowMixin, tk.Tk):
         self._toast(f"Added custom {GROUP_LABELS.get(group, group)} folder.")
         if not self._cleaner_busy:
             self._on_cleaner_scan(auto=True)
+        self._refresh_game_status_after_folders()
 
     def _on_folder_remove(self) -> None:
         if self._cleaner_busy or self._closing:
@@ -2865,6 +2867,15 @@ class SandboxApp(FlowMixin, tk.Tk):
         if not self._commit_name():
             return
         was_temporary = self.service.current_profile is not None and self.service.current_profile.lifetime is Lifetime.TEMPORARY
+        if was_temporary:
+            # Saving a temporary profile turns it into a persistent profile.
+            # This path must also pass the persistent profile risk warning.
+            self._show_persistent_warning(self._save_current_after_consent)
+            return
+        self._save_current_after_consent()
+
+    def _save_current_after_consent(self) -> None:
+        was_temporary = self.service.current_profile is not None and self.service.current_profile.lifetime is Lifetime.TEMPORARY
         saved = self._run_action(
             self.service.save_current,
             lambda profile: f"Saved '{profile.name}' to the profile library."
@@ -2978,6 +2989,13 @@ class SandboxApp(FlowMixin, tk.Tk):
             "Loading a saved profile replaces the current workspace profile.",
         ):
             return
+        # Loading a saved profile activates a persistent profile, so it needs
+        # the same informed acknowledgement as the game-first flow.
+        self._show_persistent_warning(self._load_saved_after_consent)
+
+    def _load_saved_after_consent(self) -> None:
+        if not self._saved_selected_id or not self.service.environment_active:
+            return
         profile = self._run_action(
             lambda: self.service.load_saved(self._saved_selected_id),
             None,
@@ -3029,12 +3047,15 @@ class SandboxApp(FlowMixin, tk.Tk):
             self._saved_selected_id = profile.profile_id
             return profile
 
-        restored = self._run_action(
-            restore,
-            lambda profile: f"Restored saved profile '{profile.name}' from backup.",
-        )
-        if restored is None:
-            self.refresh_all()
+        def restore_with_consent():
+            restored = self._run_action(
+                restore,
+                lambda profile: f"Restored saved profile '{profile.name}' from backup.",
+            )
+            if restored is None:
+                self.refresh_all()
+
+        self._show_persistent_warning(restore_with_consent)
 
     # ------------------------------------------------------------------ backup manager
     def _open_backup_manager(self) -> None:
@@ -3312,15 +3333,18 @@ class SandboxApp(FlowMixin, tk.Tk):
             self._saved_selected_id = profile.profile_id
             return profile
 
-        restored = self._run_action(
-            restore,
-            lambda profile: f"Restored saved profile '{profile.name}' from backup.",
-        )
-        if restored is not None:
-            self._render_backup_manager()
-        else:
-            self.refresh_all()
-            self._render_backup_manager()
+        def restore_with_consent():
+            restored = self._run_action(
+                restore,
+                lambda profile: f"Restored saved profile '{profile.name}' from backup.",
+            )
+            if restored is not None:
+                self._render_backup_manager()
+            else:
+                self.refresh_all()
+                self._render_backup_manager()
+
+        self._show_persistent_warning(restore_with_consent)
 
     def _on_bm_delete(self) -> None:
         backup_id = self._bm_selected_id()

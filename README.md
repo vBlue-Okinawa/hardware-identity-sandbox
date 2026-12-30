@@ -147,7 +147,7 @@ Test-only options: `--mock-inventory` uses fake hardware data. `--mock-cleaner` 
 
 ## Verification status
 
-Version 1.6.0: **278 automated tests pass** (`Ran 278 tests in 36.589s ... OK` in the build), `ruff --select F,E9` passes. The packaged 1.6.0 executable was copied outside the project folder, launched with mock data and `--mock-cleaner`, and visually checked: game selection, game functions, persistent warning dialog, cleaner result, Profiles & Backups. `--version` returned `Hardware Identity Sandbox 1.6.0`. Headless diagnostics exited 0. Real Hyper-V/vTPM execution, real non-fixture cleaning and non-100% DPI by eye are not verified here; see [docs/TESTING.md](docs/TESTING.md) and [docs/QA_REPORT.md](docs/QA_REPORT.md).
+Version 1.6.0: **279 automated tests pass** (`Ran 279 tests in 37.222s ... OK` in the build), `ruff --select F,E9` passes. The packaged 1.6.0 executable was copied outside the project folder, launched with mock data and `--mock-cleaner`, and visually checked: game selection, game functions, persistent warning dialog, cleaner result, Profiles & Backups. `--version` returned `Hardware Identity Sandbox 1.6.0`. Headless diagnostics exited 0. Build SHA-256: `f2b439e43d0f82f891d9c9717fe8460806bf0824732d433e62155fce0fa40db7` (`HWIdentitySandbox.exe`, 15,194,260 bytes); archive SHA-256: `182967f4c48260e69678e237ba9e1c82e3d050e9f357e492f87cb56a42225deb` (`HWIdentitySandbox-1.6.0-win64.zip`, 14,903,228 bytes). Real Hyper-V/vTPM execution, real non-fixture cleaning and non-100% DPI by eye are not verified here; see [docs/TESTING.md](docs/TESTING.md) and [docs/QA_REPORT.md](docs/QA_REPORT.md).
 
 ## Documentation
 

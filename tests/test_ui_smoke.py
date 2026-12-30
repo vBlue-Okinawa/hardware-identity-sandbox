@@ -96,6 +96,19 @@ class UiSmokeTests(unittest.TestCase):
     def _pump(self):
         self.app.update_idletasks()
 
+    def _maybe_consent(self, action):
+        """Run a persistent-profile activation and pass the risk warning if shown."""
+        action()
+        self._pump()
+        app = self.app
+        window = getattr(app, "_persistent_warning_window", None)
+        if window is not None and window.winfo_exists():
+            self.assertEqual(str(app._persistent_continue_btn.cget("state")), "disabled")
+            app._persistent_ack_var.set(True)
+            app._update_persistent_continue()
+            app._persistent_continue_btn.invoke()
+            self._pump()
+
     def _wait_cleaner(self, timeout: float = 20.0) -> None:
         import sys
         import threading
@@ -162,7 +175,7 @@ class UiSmokeTests(unittest.TestCase):
 
         # Save it, then it appears in the library.
         app._show_page("workspace")
-        app._on_save()
+        self._maybe_consent(app._on_save)
         self._pump()
         self.assertEqual(self.service.temporary_count, 0)
         self.assertEqual(len(self.service.saved_profiles), 1)
@@ -203,7 +216,7 @@ class UiSmokeTests(unittest.TestCase):
         self.assertIn("unsaved", app.lifetime_var.get())
         self.assertEqual(app.save_btn.cget("text"), "Save changes")
         self.assertEqual(str(app.generate_btn["state"]), "normal")
-        app._on_save()
+        self._maybe_consent(app._on_save)
         self._pump()
         self.assertFalse(self.service.current_dirty)
         self.assertFalse(self.service.current_profile.tpm.enabled)
@@ -236,7 +249,7 @@ class UiSmokeTests(unittest.TestCase):
 
         # Save one profile, generate a temporary draft, then load the saved one.
         app._on_generate()
-        app._on_save()
+        self._maybe_consent(app._on_save)
         self._pump()
         saved = self.service.current_profile
         app._on_generate()
@@ -247,7 +260,7 @@ class UiSmokeTests(unittest.TestCase):
         app._render_saved()
         self._pump()
         with patch("hw_identity_sandbox.ui.app.messagebox.askyesno", return_value=True):
-            app._on_load_saved()
+            self._maybe_consent(app._on_load_saved)
         self._pump()
         self.assertEqual(app.current_page, "workspace")
         self.assertEqual(self.service.current_profile.profile_id, saved.profile_id)
@@ -268,7 +281,7 @@ class UiSmokeTests(unittest.TestCase):
     def test_saved_profile_backup_restore_from_saved_page(self):
         app = self.app
         app._on_generate()
-        app._on_save()
+        self._maybe_consent(app._on_save)
         self._pump()
         saved = self.service.current_profile
         self.service.rename_current("Edited UI")
@@ -279,7 +292,7 @@ class UiSmokeTests(unittest.TestCase):
         self._pump()
         self.assertIn("backup", app.saved_count_var.get().lower())
         self.assertEqual(str(app.saved_restore_btn["state"]), "normal")
-        app._on_restore_saved_backup()
+        self._maybe_consent(app._on_restore_saved_backup)
         self._pump()
         self.assertEqual(self.service.saved_profiles[0].name, saved.name)
         self.assertEqual(self.service.current_profile.name, saved.name)
@@ -290,7 +303,7 @@ class UiSmokeTests(unittest.TestCase):
     def test_backup_manager_restore_verify_policy_and_delete(self):
         app = self.app
         app._on_generate()
-        app._on_save()
+        self._maybe_consent(app._on_save)
         self._pump()
         saved = self.service.current_profile
         self.service.rename_current("Edited UI backup")
@@ -321,7 +334,7 @@ class UiSmokeTests(unittest.TestCase):
         self.assertIn("1 verified", app._bm_status_var.get())
 
         with patch("hw_identity_sandbox.ui.app.messagebox.askyesno", return_value=True):
-            app._on_bm_restore()
+            self._maybe_consent(app._on_bm_restore)
         self._pump()
         self.assertEqual(self.service.saved_profiles[0].name, saved.name)
         self.assertIn("Restored", app.toast_var.get())

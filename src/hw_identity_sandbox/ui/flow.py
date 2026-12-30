@@ -31,7 +31,7 @@ GAMES = (
         "name": "Rust",
         "subtitle": "Steam survival game",
         "art": "rust.png",
-"categories": "Rust logs (output_log*.txt), downloaded temp media, Rust temp/cache files and Rust crash dumps.",
+        "categories": "Rust logs (output_log*.txt), downloaded temp media, Rust temp/cache files and Rust crash dumps.",
     },
     {
         "id": "robrun",
@@ -101,9 +101,9 @@ class FlowMixin:
         self._manage_tree: ttk.Treeview | None = None
         self._manage_status_var = tk.StringVar(value="")
         self._manage_active_var = tk.StringVar(value="")
-        self._manage_active_detail_var = tk.StringVar(value="")
-        self._manage_cleaner_var = tk.StringVar(value="")
-        self._manage_profile_backup_var = tk.StringVar(value="")
+        self._flow_stage_history: list[str] = []
+        self._flow_progress_warnings: list[str] = []
+        self._flow_progress_warning_var = tk.StringVar(value="")
         self.game_cards: dict[str, dict] = {}
 
     def _art_image(self, name: str, divisor: int = 1) -> tk.PhotoImage | None:
@@ -264,8 +264,14 @@ class FlowMixin:
             widget.bind("<Button-1>", open_card)
             widget.bind("<Enter>", hover)
             widget.bind("<Leave>", hover)
-            if widget is not outer:
-                pass
+
+    def _refresh_game_status_after_folders(self) -> None:
+        """Re-run installation detection after custom folders change."""
+        self._game_status = None
+        self._game_status_result = None
+        self._game_status_thread = None
+        if getattr(self, "current_page", None) in ("home", "game"):
+            self._request_game_status()
 
     def _request_game_status(self) -> None:
         if self._game_status_thread is not None and self._game_status_thread.is_alive():
@@ -580,6 +586,9 @@ class FlowMixin:
         from .app import S, font
 
         if self._persistent_warning_window is not None and self._persistent_warning_window.winfo_exists():
+            self._persistent_on_continue = on_continue
+            self._persistent_ack_var.set(False)
+            self._update_persistent_continue()
             self._persistent_warning_window.lift()
             self._persistent_warning_window.focus_force()
             return
@@ -734,7 +743,7 @@ class FlowMixin:
             try:
                 self.service.start_environment()
             except Exception as exc:
-                messagebox.showerror("Hardware Identity Sandbox", f"The test environment could not start.\\n\\n{exc}", parent=self)
+                messagebox.showerror("Hardware Identity Sandbox", f"The test environment could not start.\n\n{exc}", parent=self)
                 return False
         return True
 
@@ -863,6 +872,16 @@ class FlowMixin:
         )
         self._flow_progress_bar.pack(fill="x", pady=(0, S(6)))
         tk.Label(inner, textvariable=self._flow_progress_detail_var, font=font(9), bg=T.CARD, fg=T.MUTED, anchor="w").pack(fill="x")
+        tk.Label(
+            inner,
+            textvariable=self._flow_progress_warning_var,
+            font=font(9, "bold"),
+            bg=T.CARD,
+            fg=T.AMBER_BRIGHT,
+            anchor="w",
+            justify="left",
+            wraplength=900,
+        ).pack(fill="x", pady=(S(4), 0))
         self._flow_progress_steps = tk.Text(
             page,
             height=7,
@@ -913,7 +932,10 @@ class FlowMixin:
         self._flow_progress_op_var.set(operation)
         self._flow_progress_stage_var.set(first_stage)
         self._flow_progress_detail_var.set("")
-        self._set_progress_steps([f"• {first_stage}"])
+        self._flow_progress_warning_var.set("")
+        self._flow_stage_history = [first_stage]
+        self._flow_progress_warnings = []
+        self._set_progress_steps([f"• {first_stage} (current)"])
         try:
             self._flow_progress_bar.stop()
             self._flow_progress_bar.configure(mode="indeterminate")
@@ -958,6 +980,14 @@ class FlowMixin:
                     break
                 elif kind == "stage":
                     self._apply_flow_progress(payload, 0, 0, "")
+                elif kind == "warning":
+                    text = str(payload)
+                    if text:
+                        self._flow_progress_warnings.append(text)
+                        try:
+                            self._flow_progress_warning_var.set("Warning: " + " | ".join(self._flow_progress_warnings[:3]))
+                        except tk.TclError:
+                            pass
         except queue.Empty:
             pass
         except tk.TclError:
@@ -992,9 +1022,19 @@ class FlowMixin:
                 self._flow_progress_bar.configure(mode="determinate", maximum=max(1, total))
                 self._flow_progress_bar["value"] = min(done, total)
                 self._flow_progress_detail_var.set(f"{done} of {total} file(s) processed")
-            lines = [f"• {self._flow_operation}: {stage}"]
-            if self._flow_profile_var.get() and self._selected_game:
-                lines.append(f"• Game: {_GAMES_BY_ID.get(self._selected_game, {}).get('name', '')}")
+            clean_stage = stage.strip()
+            history = getattr(self, "_flow_stage_history", [])
+            if not history:
+                history = [clean_stage]
+            elif history[-1] != clean_stage:
+                history.append(clean_stage)
+            self._flow_stage_history = history
+            lines = [f"Game: {_GAMES_BY_ID.get(self._flow_game_id, {}).get('name', '')}", f"Operation: {self._flow_operation}", ""]
+            for item in history[:-1]:
+                lines.append(f"✓ {item}")
+            lines.append(f"• {history[-1]} (current)")
+            for warning in getattr(self, "_flow_progress_warnings", []):
+                lines.append(f"Warning: {warning}")
             self._set_progress_steps(lines)
         except tk.TclError:
             pass
@@ -1030,6 +1070,8 @@ class FlowMixin:
         def worker(cancel_event: threading.Event, run_queue: queue.Queue):
             run_queue.put(("stage", "Scanning approved locations..."))
             plan = self.cleaner.scan(cancel_event=cancel_event)
+            for warning in getattr(plan, "warnings", ()) or ():
+                run_queue.put(("warning", warning))
             candidates = plan.candidates_for([game["group"]])
             file_total, file_bytes = plan.totals(candidates)
             if cancel_event.is_set():
@@ -1254,11 +1296,22 @@ class FlowMixin:
         try:
             expired = self.service.shutdown_environment()
         except Exception as exc:
-            messagebox.showerror("Hardware Identity Sandbox", f"The environment could not be closed.\\n\\n{exc}", parent=self)
+            messagebox.showerror("Hardware Identity Sandbox", f"The environment could not be closed.\n\n{exc}", parent=self)
             return
         self._toast(f"Environment closed. {expired} temporary profile(s) discarded.")
         self.refresh_all()
         if self.current_page == "result" and self._flow_result is not None:
+            data = self._flow_result
+            if data.get("identity"):
+                closed_note = "Environment closed — temporary profiles were discarded; persistent profiles stay in the library."
+                data["fields"] = [
+                    (label, closed_note if label == "Status" else value)
+                    for label, value in data.get("fields", [])
+                ]
+                warning = "The environment is closed. Launch a profile again to reopen it."
+                if warning not in data.get("warnings", []):
+                    data.setdefault("warnings", []).append(warning)
+                    data.setdefault("details", []).extend(["", warning])
             self._render_result()
 
     def _show_result_details(self) -> None:
@@ -1321,7 +1374,7 @@ class FlowMixin:
         tk.Label(top, text=status_text, font=font(9, "bold"), bg=T.CARD, fg=status_color).pack(side="right")
         if env_active and active is not None:
             kind = "Temporary profile (discarded when the environment closes)" if active.lifetime is Lifetime.TEMPORARY else "Persistent profile (stays until removed)"
-            detail = f"{active.name} · {kind}\\nCreated {_local_time(active.created_at)} · Updated {_local_time(active.updated_at)} · ID {active.profile_id[:8]}"
+            detail = f"{active.name} · {kind}\nCreated {_local_time(active.created_at)} · Updated {_local_time(active.updated_at)} · ID {active.profile_id[:8]}"
             self._manage_active_var.set(detail)
         elif not env_active:
             self._manage_active_var.set("The test environment is closed. Launch a profile from a game card to open it again.")
@@ -1452,7 +1505,7 @@ class FlowMixin:
         try:
             self.service.delete_saved(profile_id)
         except Exception as exc:
-            messagebox.showerror("Hardware Identity Sandbox", f"The profile could not be removed.\\n\\n{exc}", parent=self)
+            messagebox.showerror("Hardware Identity Sandbox", f"The profile could not be removed.\n\n{exc}", parent=self)
             return
         self._toast(f"Removed persistent profile '{name}'. A safety backup was kept.")
         self.refresh_all()

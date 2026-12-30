@@ -382,6 +382,45 @@ class UiFlowTests(unittest.TestCase):
         for path in self.temp_files:
             self.assertTrue(path.exists())
 
+    def test_advanced_save_and_load_also_require_persistent_warning(self):
+        app = self.app
+        self._wait_game_status()
+        app._show_page("workspace")
+        app._on_generate()
+        self._pump()
+        self.assertIsNotNone(self.service.current_profile)
+        # Saving a temporary profile makes it persistent: the warning must block it.
+        app._on_save()
+        self._pump()
+        self.assertIsNotNone(app._persistent_warning_window)
+        self.assertEqual(self.service.saved_profiles, [])
+        app._persistent_ack_var.set(True)
+        app._update_persistent_continue()
+        app._persistent_continue_btn.invoke()
+        self._pump()
+        self.assertEqual(len(self.service.saved_profiles), 1)
+        profile_id = self.service.saved_profiles[0].profile_id
+        # Loading a saved profile again needs a fresh acknowledgement.
+        self.service.generate_profile()
+        app._show_page("saved")
+        app._saved_selected_id = profile_id
+        with patch("hw_identity_sandbox.ui.app.messagebox.askyesno", return_value=True):
+            app._on_load_saved()
+        self._pump()
+        self.assertIsNotNone(app._persistent_warning_window)
+        self.assertEqual(self.service.current_profile.lifetime.value, "temporary")
+        app._persistent_cancel_btn.invoke()
+        self._pump()
+        self.assertEqual(self.service.current_profile.lifetime.value, "temporary")
+        with patch("hw_identity_sandbox.ui.app.messagebox.askyesno", return_value=True):
+            app._on_load_saved()
+        self._pump()
+        app._persistent_ack_var.set(True)
+        app._update_persistent_continue()
+        app._persistent_continue_btn.invoke()
+        self._pump()
+        self.assertEqual(self.service.current_profile.profile_id, profile_id)
+
     def test_cleaner_runs_when_rob_run_game_selected(self):
         app = self.app
         self._wait_game_status()
