@@ -92,7 +92,7 @@ Identity profiles are simulation data only. They do not create or change a virtu
 |---|---|
 | ![Rust game functions](docs/screenshots/game-functions-rust.png) | [![Before and after comparison](docs/screenshots/before-after.jpg)](docs/screenshots/before-after.jpg) |
 
-Screenshots show the real Tk application in mock mode with `--mock-cleaner` fixture data, captured at 100% scaling from an actual run (development screenshot driver, not the packaged executable). No real game files or physical identifiers are shown. `docs/screenshots/before/` keeps the previous 1.7.0 captures for comparison. `docs/screenshots/qa/` contains captures at 125% and 150% Windows display scaling and at the minimum window size (1040x680).
+Screenshots show the real Tk application in mock mode with `--mock-cleaner` fixture data, captured at 100% scaling from an actual run (development screenshot driver, not the packaged executable). No real game files or physical identifiers are shown. The main screenshots were recaptured from the 1.8.1 application, so their footer shows `v1.8.1`. `docs/screenshots/before/` keeps the previous 1.7.0 captures for comparison, and `docs/screenshots/qa/` contains captures at 125% and 150% Windows display scaling and at the minimum window size (1040x680) from 1.8.0; both sets are kept unchanged.
 
 ## How to use
 

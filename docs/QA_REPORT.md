@@ -469,6 +469,7 @@ Version 1.8.1 changes packaging only: a custom application icon and version 1.8.
 - `HWIdentitySandbox.spec`: `icon=` exe resource and `app.ico` bundled as data; unchanged PyInstaller one-file windowed release settings (`console=False`, `debug=False`, `optimize=1`, unused-module excludes, no UPX).
 - `ui/app.py`: `_resource_path()` finds bundled/local resources; the Tk root window sets the icon for current and default windows. Version 1.8.1 set in `__init__.py`, `packaging/version_info.txt` and `pyproject.toml`.
 - New ICO structure test in `tests/test_art_assets.py`.
+- README screenshots recaptured from the 1.8.1 source application in mock mode with fixture data at 100% scaling (development PrintWindow driver): all eleven main captures were viewed and now show the `v1.8.1` footer, and the settings card shows `Hardware Identity Sandbox 1.8.1`. `docs/screenshots/before/`, `docs/screenshots/before-after.jpg` and `docs/screenshots/qa/` were kept unchanged; the persistent warning dialog capture stayed byte-identical because the dialog shows no version text.
 
 ### Results
 
@@ -484,3 +485,4 @@ Version 1.8.1 changes packaging only: a custom application icon and version 1.8.
 - The one-file executable extracts bundled files to a temporary folder at startup (normal PyInstaller one-file behaviour); startup cost of the new icon is negligible, and the build is about 26 KB larger than 1.8.0.
 - Rust banner/compact logo and screens beyond home and the ROB RUN game screen were not clicked through in the packaged 1.8.1 window; they remain covered by tests and earlier packaged/source captures.
 - Official Kefir/Facepunch artwork is still not bundled; identity profiles remain simulation data only.
+- `docs/screenshots/before/`, `docs/screenshots/before-after.jpg` and `docs/screenshots/qa/` keep the earlier captures (1.7.0 before/after and 1.8.0 QA) unchanged by request, so those images still show the earlier footer version.

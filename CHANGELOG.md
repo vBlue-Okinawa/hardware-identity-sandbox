@@ -9,6 +9,10 @@ All notable changes to Hardware Identity Sandbox. Version numbers match the appl
 - `scripts/build.ps1` now generates the distribution files automatically after a successful PyInstaller build: `dist\README.txt` (rendered from `packaging/README.dist.txt` with the app version), `dist\HWIdentitySandbox-<version>-win64.zip` (exe + README.txt) and `dist\SHA256SUMS.txt` (exe and ZIP SHA-256, LF line endings). The packaging step lives in `scripts/package_dist.py` and can also run alone against an existing `dist\HWIdentitySandbox.exe`; `--dist-dir` selects another folder.
 - No application code or version change. The published v1.8.1 release assets and tag are unchanged; the automation applies to the next build.
 
+### Documentation screenshots
+
+- Recaptured the README screenshots (home, game functions, identity profiles, persistent warning, progress, Cleaner result, simulated identity result, profiles, backups, settings, Rust game screen) from the 1.8.1 source application in mock mode with fixture data at 100% scaling. The footer now shows `v1.8.1` and the settings about card shows `Hardware Identity Sandbox 1.8.1`. No application code or version change. `docs/screenshots/before/`, `docs/screenshots/before-after.jpg` and `docs/screenshots/qa/` were kept unchanged; the persistent warning dialog capture is unchanged because it shows no version text.
+
 ## 1.8.1 - 2026-12-30
 
 ### Standalone release build with application icon
