@@ -519,9 +519,21 @@ class UiSmokeTests(unittest.TestCase):
         self.assertGreaterEqual(len(rows), 2)
         values = app._cb_tree.item(rows[0], "values")
         self.assertIn("Rust", values[1])
-        self.assertEqual(values[5], "SHA-256")
+        self.assertEqual(values[5], "SHA-256 recorded")
         self.assertEqual(values[6], "Off")
         self.assertIn("stored", app._cb_status_var.get())
+
+        # Rendering while a cleaner worker holds its lock must use the cache and
+        # never call list_backups() on the UI thread (that would freeze the app).
+        app._cleaner_busy = True
+        try:
+            with patch.object(
+                self.cleaner, "list_backups", side_effect=AssertionError("UI called the cleaner while busy")
+            ):
+                app._render_cleaner_backup_window()
+        finally:
+            app._cleaner_busy = False
+        self.assertGreaterEqual(len(app._cb_tree.get_children()), 2)
 
         older_row = rows[-1]
         app._cb_tree.selection_set(older_row)

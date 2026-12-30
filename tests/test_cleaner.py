@@ -787,7 +787,10 @@ class InterruptedRecoveryTests(CleanerTestBase):
         # A new CleanerService start equals restarting the application after a crash.
         recovered_cleaner = self.make_cleaner()
         plan_after = recovered_cleaner.scan()
-        self.assertTrue(any("Recovered an interrupted cleanup" in message for message in plan_after.recovered))
+        self.assertTrue(
+            any("Recovered an interrupted cleanup" in message for message in plan_after.recovered),
+            msg=f"recovered={plan_after.recovered} warnings={plan_after.warnings}",
+        )
         self.assertFalse(any(p.exists() for p in recovered_cleaner.transactions_dir.iterdir()))
         for path, data in self.expected_rust.items():
             self.assertTrue(path.exists(), msg=f"Not restored: {path}")
@@ -842,7 +845,10 @@ class InterruptedRecoveryTests(CleanerTestBase):
             with self.assertRaises(KeyboardInterrupt):
                 cleaner.clean(plan, [GROUP_RUST])
         plan_after = cleaner.scan()
-        self.assertTrue(any("Recovered an interrupted cleanup" in message for message in plan_after.recovered))
+        self.assertTrue(
+            any("Recovered an interrupted cleanup" in message for message in plan_after.recovered),
+            msg=f"recovered={plan_after.recovered} warnings={plan_after.warnings}",
+        )
         self.assertEqual(
             self._candidate_paths(plan_after, GROUP_RUST),
             {os.path.normcase(os.path.abspath(str(path))) for path in self.expected_rust},

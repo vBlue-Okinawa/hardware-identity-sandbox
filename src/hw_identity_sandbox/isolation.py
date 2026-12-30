@@ -75,6 +75,11 @@ def _protected_roots() -> list[Path]:
 def _validate_boundary(boundary: Path) -> None:
     if boundary.parent == boundary or not boundary.name:
         raise IsolationError("The isolated fixture boundary cannot be a drive root.")
+    if not is_under_system_temp(boundary) or is_boundary_root(boundary, system_temp_root()):
+        raise IsolationError(
+            "The isolated fixture boundary must be inside the system temporary folder, in a unique subfolder. "
+            "Fixture data and environment paths must not point at real installs, user folders or permanent game folders."
+        )
     for protected in _protected_roots():
         if boundary == protected:
             raise IsolationError(

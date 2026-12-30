@@ -1451,7 +1451,7 @@ class SandboxApp(tk.Tk):
                 ("files", "Files", 55, False),
                 ("size", "Content", 85, False),
                 ("stored", "Stored", 85, False),
-                ("integrity", "Integrity", 88, False),
+                ("integrity", "Integrity", 122, False),
                 ("encrypted", "Encrypted", 82, False),
             ],
             height=7,
@@ -1512,12 +1512,16 @@ class SandboxApp(tk.Tk):
             return
         selected = tree.selection()
         selected_id = selected[0] if selected else None
-        try:
-            backups = self.cleaner.list_backups()
-            self._cleaner_backups = backups
-        except Exception as exc:
-            self._cb_status_var.set(f"Could not read cleaner backups: {exc}")
-            return
+        # Never call into the cleaner while a worker holds its lock: this render
+        # runs whenever a job starts. Use the UI-thread cache while busy; job
+        # completion handlers refresh it before the next render.
+        if not self._cleaner_busy:
+            try:
+                self._cleaner_backups = self.cleaner.list_backups()
+            except Exception as exc:
+                self._cb_status_var.set(f"Could not read cleaner backups: {exc}")
+                return
+        backups = self._cleaner_backups
         tree.delete(*tree.get_children())
         ids: list[str] = []
         for record in backups:
@@ -1533,7 +1537,7 @@ class SandboxApp(tk.Tk):
                     record.file_count,
                     format_bytes(record.size_bytes),
                     format_bytes(record.stored_bytes or record.size_bytes),
-                    "SHA-256" if record.verified else "Legacy",
+                    "SHA-256 recorded" if record.verified else "Legacy (size)",
                     "DPAPI" if record.encrypted else "Off",
                 ),
             )
@@ -1581,7 +1585,7 @@ class SandboxApp(tk.Tk):
                 f"Games: {groups} · Files: {record.file_count}",
                 f"Original content: {format_bytes(record.size_bytes)} · Backup storage: "
                 f"{format_bytes(record.stored_bytes or record.size_bytes)}",
-                "Integrity: SHA-256 checksums recorded. Use Verify all to read and check every backup file."
+                "Integrity: SHA-256 checksums recorded at backup time. Use Verify all to read and check every backup file now."
                 if record.verified
                 else "Integrity: legacy backup without checksums. Size is checked on restore.",
                 "Encryption: Windows DPAPI (same Windows user and this computer only)."

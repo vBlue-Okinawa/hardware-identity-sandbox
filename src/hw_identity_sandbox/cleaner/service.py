@@ -832,7 +832,9 @@ class CleanerService:
                 except Exception as exc:
                     # Unexpected failure: roll back now. If this process dies,
                     # the in_progress manifest is rolled back on next start.
-                    restored, _bytes, conflicts, restore_errors = self._restore_items(txn, items, approved)
+                    restored, _bytes, conflicts, restore_errors = self._restore_items(
+                        txn, items, approved, in_progress=True
+                    )
                     if not conflicts and not restore_errors:
                         shutil.rmtree(txn, ignore_errors=True)
                     else:
@@ -882,6 +884,8 @@ class CleanerService:
         except (OSError, ValueError, UnicodeDecodeError):
             return None
         if not isinstance(data, dict) or data.get("schema_version") != 1:
+            return None
+        if data.get("transaction_id") != txn.name:
             return None
         items = data.get("items")
         if not isinstance(items, list):
@@ -969,6 +973,8 @@ class CleanerService:
         txn: Path,
         items: list[dict],
         approved: set[str],
+        *,
+        in_progress: bool = False,
     ) -> tuple[int, int, list[str], list[str]]:
         restored = 0
         restored_bytes = 0
@@ -989,8 +995,18 @@ class CleanerService:
             try:
                 backup_stat = os.stat(backup, follow_symlinks=False)
             except OSError:
+                if in_progress:
+                    # An interrupted cleanup lists files it never moved: no backup
+                    # exists for them and the original file is still in place.
+                    continue
+                errors.append(
+                    f"Backup file for '{item.get('relative', '?')}' is missing; it was not restored and the backup was kept."
+                )
                 continue
             if not stat.S_ISREG(backup_stat.st_mode):
+                errors.append(
+                    f"Backup file for '{item.get('relative', '?')}' is not a regular file; it was not restored and the backup was kept."
+                )
                 continue
             expected_size = int(item.get("size", 0) or 0)
             expected_sha = item.get("sha256")
@@ -1020,6 +1036,11 @@ class CleanerService:
                                 "The backup was kept."
                             )
                             continue
+                        # An interrupted in-progress manifest has no checksum yet
+                        # and may hold a stale pre-move size (for example a log
+                        # that grew). Rollback trusts the backed-up plaintext.
+                        if in_progress and expected_sha is None:
+                            expected_size = len(plaintext)
                         if len(plaintext) != expected_size:
                             errors.append(
                                 f"Backup file size mismatch for '{item['relative']}'; it was not restored."
@@ -1035,6 +1056,8 @@ class CleanerService:
                             )
                             continue
                     else:
+                        if in_progress and expected_sha is None:
+                            expected_size = backup_stat.st_size
                         if backup_stat.st_size != expected_size:
                             errors.append(
                                 f"Backup file size mismatch for '{item['relative']}'; it was not restored."
@@ -1139,7 +1162,9 @@ class CleanerService:
                 continue
             if manifest.get("state") != "in_progress":
                 continue
-            restored, _bytes, conflicts, errors = self._restore_items(txn, manifest["items"], approved)
+            restored, _bytes, conflicts, errors = self._restore_items(
+                txn, manifest["items"], approved, in_progress=True
+            )
             if not conflicts and not errors:
                 removed = True
                 try:
@@ -1259,7 +1284,10 @@ class CleanerService:
                     age_days = (now - parse_utc(created_at)).total_seconds() / 86400.0
                 except (TypeError, ValueError):
                     age_days = 0.0
-                size = int(manifest.get("removed_bytes", 0) or 0)
+                # Retention counts actual backup storage (stored bytes, which
+                # includes encryption overhead), falling back to content bytes
+                # for legacy manifests without stored_bytes.
+                size = int(manifest.get("stored_bytes", 0) or 0) or int(manifest.get("removed_bytes", 0) or 0)
                 candidates.append((created_at, txn.name, txn, age_days, size))
             if active.max_age_days <= 0 and active.max_backups <= 0 and active.max_total_bytes <= 0:
                 return 0
@@ -1314,21 +1342,36 @@ class CleanerService:
                 )
             approved = self._approved_roots(self._current_rules()[1])
             items = manifest["items"]
+            missing_backups: set[int] = set()
+            for index, item in enumerate(items):
+                backup = _safe_join(txn, item["backup"])
+                if backup is None or not backup.is_file():
+                    missing_backups.add(index)
             restored, restored_bytes, conflicts, errors = self._restore_items(txn, items, approved)
             remaining: list[dict] = []
-            for item in items:
+            stored_remaining = 0
+            for index, item in enumerate(items):
                 backup = _safe_join(txn, item["backup"])
-                if backup is not None and backup.is_file():
+                if index in missing_backups or (backup is not None and backup.is_file()):
                     remaining.append(item)
+                    if backup is not None and backup.is_file():
+                        try:
+                            stored_remaining += backup.stat().st_size
+                        except OSError:
+                            pass
             if remaining:
                 manifest["items"] = remaining
                 manifest["moved_files"] = len(remaining)
                 manifest["removed_bytes"] = sum(int(item.get("size", 0) or 0) for item in remaining)
-                manifest["stored_bytes"] = sum(
-                    _safe_join(txn, item["backup"]).stat().st_size
-                    for item in remaining
-                    if _safe_join(txn, item["backup"]) is not None and _safe_join(txn, item["backup"]).is_file()
-                )
+                manifest["stored_bytes"] = stored_remaining
+            elif errors:
+                # Never mark a backup restored or delete its folder when files
+                # were missing, damaged or could not be read/written.
+                manifest["state"] = "needs_attention"
+                manifest["moved_files"] = 0
+                manifest["removed_bytes"] = 0
+                manifest["stored_bytes"] = 0
+                manifest["recovery_errors"] = (errors + conflicts)[:20]
             else:
                 manifest["state"] = "restored"
                 manifest["moved_files"] = 0
@@ -1339,7 +1382,7 @@ class CleanerService:
                 atomic_write_json(txn / "manifest.json", manifest)
             except Exception as exc:
                 errors.append(f"Could not update the backup record: {exc}")
-            if not remaining and not errors:
+            if not remaining and not errors and manifest.get("state") == "restored":
                 # A fully restored backup has no remaining value; remove its folder
                 # so cleaner backups do not accumulate indefinitely.
                 shutil.rmtree(txn, ignore_errors=True)

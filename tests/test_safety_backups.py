@@ -24,7 +24,7 @@ from hw_identity_sandbox.cleaner import (
 )
 from hw_identity_sandbox.errors import ProfileFormatError, StorageError
 from hw_identity_sandbox.generator import ProfileGenerator
-from hw_identity_sandbox.isolation import IsolationError
+from hw_identity_sandbox.isolation import IsolationError, compute_isolation_root
 from hw_identity_sandbox.models import Lifetime, utc_now
 from hw_identity_sandbox.settings import BackupPolicy, load_settings
 from hw_identity_sandbox.store import ProfileStore
@@ -104,6 +104,21 @@ class SafetyIsolationTests(unittest.TestCase):
         self.assertTrue(cache.exists())
         self.assertEqual(log.read_bytes(), b"real-like log")
 
+    def test_manifest_with_mismatched_transaction_id_is_ignored(self):
+        write(Path(self.env["TEMP"]) / "Rust" / "a.tmp", b"fixture-a")
+        cleaner = CleanerService(self.data_dir, env=self.env, registry_reader=FakeRegistry())
+        result = cleaner.clean(cleaner.scan(), [GROUP_RUST])
+        txn = cleaner.transactions_dir / result.backup_id
+        manifest_path = txn / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["transaction_id"] = "some-other-folder"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.assertEqual(cleaner.list_backups(), [])
+        with self.assertRaises(CleanerError):
+            cleaner.restore_backup(result.backup_id)
+        self.assertEqual(cleaner.prune_backups(BackupPolicy(0, 1, 0)), 0)
+        self.assertTrue(txn.exists())
+
     def test_broad_or_mixed_temporary_roots_fail_closed_before_store_creation(self):
         other = tempfile.TemporaryDirectory(prefix="hwis-other-")
         self.addCleanup(other.cleanup)
@@ -113,6 +128,15 @@ class SafetyIsolationTests(unittest.TestCase):
         with self.assertRaises(IsolationError):
             CleanerService(self.data_dir, env=mixed, registry_reader=FakeRegistry())
         self.assertFalse(self.data_dir.exists())
+
+    def test_fixture_boundary_outside_system_temp_is_rejected(self):
+        # A fixture pointed at a permanent folder (for example a real game or
+        # Documents folder) must fail closed. Only path resolution happens here;
+        # nothing is created or changed.
+        base = Path.home() / "Documents" / "hwis-nonexistent-fixture-boundary"
+        with self.assertRaises(IsolationError):
+            compute_isolation_root(base / "data", [base / "Local", base / "Temp"])
+        self.assertFalse(base.exists())
 
     def test_real_mode_clean_requires_explicit_confirmation(self):
         cleaner = CleanerService(self.data_dir, env=None, registry_reader=FakeRegistry())
@@ -282,6 +306,84 @@ class BackupIntegrityTests(unittest.TestCase):
         restored = cleaner.restore_backup(result.backup_id)
         self.assertTrue(restored.ok, msg=restored.message)
         self.assertEqual(path.read_bytes(), b"legacy-data")
+
+    def test_missing_backup_file_is_reported_and_backup_is_kept(self):
+        path_a = write(self.temp_rust / "a.tmp", b"first-data")
+        path_b = write(self.temp_rust / "b.tmp", b"second-data")
+        cleaner = self.make_cleaner()
+        result = cleaner.clean(cleaner.scan(), [GROUP_RUST])
+        record = cleaner.list_backups()[0]
+        manifest = json.loads((record.path / "manifest.json").read_text(encoding="utf-8"))
+        missing = next(item for item in manifest["items"] if item["relative"] == "b.tmp")
+        missing_file = record.path.joinpath(*PurePosixPath(missing["backup"]).parts)
+        missing_file.unlink()
+        restored = cleaner.restore_backup(result.backup_id)
+        self.assertFalse(restored.ok)
+        self.assertEqual(restored.restored_files, 1)
+        self.assertEqual(restored.remaining_files, 1)
+        self.assertTrue(path_a.exists())
+        self.assertFalse(path_b.exists())
+        self.assertTrue(any("missing" in error.lower() for error in restored.errors))
+        self.assertTrue(record.path.exists())
+        kept = cleaner.list_backups()
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].file_count, 1)
+        # A second attempt must not silently mark the backup restored either.
+        again = cleaner.restore_backup(result.backup_id)
+        self.assertFalse(again.ok)
+        self.assertTrue(record.path.exists())
+        self.assertEqual(cleaner.list_backups()[0].backup_id, result.backup_id)
+
+    def test_interrupted_cleanup_restores_file_that_grew_after_scan(self):
+        cleaner = self.make_cleaner()
+        txn_id = "20260101T000000000001-crash001"
+        txn = cleaner.transactions_dir / txn_id
+        write(txn / "files" / "00000-a.tmp", b"grown-after-the-scan-longer-content")
+        manifest = {
+            "schema_version": 1,
+            "transaction_id": txn_id,
+            "created_at": utc_now(),
+            "state": "in_progress",
+            "groups": ["rust"],
+            "isolation_root": str(cleaner.isolation_root),
+            "encryption": "none",
+            "checksum_algorithm": "sha256",
+            "items": [
+                {
+                    "root": str(self.temp_rust),
+                    "relative": "a.tmp",
+                    "backup": "files/00000-a.tmp",
+                    "size": 5,  # stale size recorded before the log grew
+                    "group": "rust",
+                    "rule_id": "rust_install_temp",
+                    "title": "Rust temp",
+                }
+            ],
+            "moved_files": 0,
+            "removed_bytes": 0,
+            "stored_bytes": 0,
+        }
+        (txn / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        messages = cleaner.recover_interrupted()
+        self.assertTrue(any("Recovered an interrupted cleanup" in message for message in messages), messages)
+        self.assertEqual((self.temp_rust / "a.tmp").read_bytes(), b"grown-after-the-scan-longer-content")
+        self.assertFalse(txn.exists())
+
+    def test_retention_size_limit_counts_stored_backup_storage(self):
+        cleaner = self.make_cleaner()
+        write(self.temp_rust / "old.tmp", b"old")
+        old = cleaner.clean(cleaner.scan(), [GROUP_RUST])
+        write(self.temp_rust / "new.tmp", b"new")
+        new = cleaner.clean(cleaner.scan(), [GROUP_RUST])
+        newest_path = cleaner.transactions_dir / new.backup_id
+        newest = json.loads((newest_path / "manifest.json").read_text(encoding="utf-8"))
+        newest["removed_bytes"] = 1
+        newest["stored_bytes"] = 2_000_000
+        (newest_path / "manifest.json").write_text(json.dumps(newest), encoding="utf-8")
+        removed = cleaner.prune_backups(BackupPolicy(max_age_days=0, max_backups=0, max_total_mb=1_000_000 / (1024 * 1024)))
+        self.assertEqual(removed, 1)
+        self.assertEqual([r.backup_id for r in cleaner.list_backups()], [new.backup_id])
+        self.assertFalse((cleaner.transactions_dir / old.backup_id).exists())
 
     def test_selected_backup_restore_and_delete(self):
         write(self.temp_rust / "a.tmp", b"first")
