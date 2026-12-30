@@ -38,6 +38,7 @@ from ..inventory import MockInventoryProvider
 from ..models import Lifetime, clean_name, parse_utc, simulated_values
 from ..service import SandboxService
 from . import theme as T
+from .flow import FlowMixin
 
 _SCALE = 1.0
 
@@ -59,9 +60,9 @@ def _format_local(iso_timestamp: str) -> str:
 
 
 _BUTTON_STYLES = {
-    "primary": {"bg": T.AMBER, "fg": "#FFFFFF", "active_bg": T.AMBER_DARK, "border": T.AMBER},
-    "secondary": {"bg": T.CARD, "fg": T.TEXT, "active_bg": "#F1F5F9", "border": T.BORDER},
-    "danger": {"bg": T.CARD, "fg": T.RED, "active_bg": T.RED_BG, "border": T.BORDER},
+    "primary": {"bg": T.PURPLE, "fg": "#FFFFFF", "active_bg": T.PURPLE_DARK, "border": T.PURPLE},
+    "secondary": {"bg": T.CARD, "fg": T.TEXT, "active_bg": T.CARD_HOVER, "border": T.BORDER},
+    "danger": {"bg": T.CARD, "fg": T.RED_BRIGHT, "active_bg": T.RED_BG, "border": T.BORDER},
 }
 
 
@@ -78,7 +79,7 @@ def enable_dpi_awareness() -> None:
             pass
 
 
-class SandboxApp(tk.Tk):
+class SandboxApp(FlowMixin, tk.Tk):
     """Main window."""
 
     def __init__(self, service: SandboxService, *, mock_mode: bool = False, cleaner: CleanerService | None = None) -> None:
@@ -123,7 +124,8 @@ class SandboxApp(tk.Tk):
         self._folder_buttons: dict[str, tk.Button] = {}
         self._folder_status_var = tk.StringVar(value="")
         self._toast_seq = 0
-        self.current_page = "workspace"
+        self.current_page = "home"
+        self._init_flow_state()
 
         self.title(f"{APP_NAME}{' - Mock data' if mock_mode else ''}")
         self.configure(bg=T.BG)
@@ -133,7 +135,7 @@ class SandboxApp(tk.Tk):
         self._init_vars()
         self._init_styles()
         self._build_layout()
-        self._show_page("workspace")
+        self._show_page("home")
         self.refresh_all()
         self.report_callback_exception = self._handle_callback_exception
         startup_notes = list(getattr(service, "startup_notes", []) or [])
@@ -224,22 +226,22 @@ class SandboxApp(tk.Tk):
         style.layout("Hwis.Treeview", [("Hwis.Treeview.treearea", {"sticky": "nswe"})])
         style.configure(
             "Hwis.Vertical.TScrollbar",
-            background="#CBD5E1",
-            troughcolor=T.CARD,
-            bordercolor=T.CARD,
+            background=T.BORDER_STRONG,
+            troughcolor=T.SUBTLE_BG,
+            bordercolor=T.SUBTLE_BG,
             arrowcolor=T.MUTED,
             relief="flat",
             width=S(12),
             arrowsize=S(12),
         )
-        style.map("Hwis.Vertical.TScrollbar", background=[("active", "#94A3B8")])
+        style.map("Hwis.Vertical.TScrollbar", background=[("active", "#55556A")])
         style.configure(
             "Hwis.Horizontal.TProgressbar",
-            background=T.AMBER_BRIGHT,
+            background=T.PURPLE_BRIGHT,
             troughcolor=T.BORDER,
             bordercolor=T.BORDER,
-            lightcolor=T.AMBER_BRIGHT,
-            darkcolor=T.AMBER_BRIGHT,
+            lightcolor=T.PURPLE_BRIGHT,
+            darkcolor=T.PURPLE_BRIGHT,
             thickness=S(8),
         )
 
@@ -378,10 +380,10 @@ class SandboxApp(tk.Tk):
         tree.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
         tree.tag_configure("muted", foreground=T.FAINT)
-        tree.tag_configure(PASS, foreground="#166534")
-        tree.tag_configure(WARN, foreground="#92400E")
-        tree.tag_configure(FAIL, foreground="#B91C1C")
-        tree.tag_configure(INFO, foreground="#1E40AF")
+        tree.tag_configure(PASS, foreground=T.GREEN_BRIGHT)
+        tree.tag_configure(WARN, foreground=T.AMBER_BRIGHT)
+        tree.tag_configure(FAIL, foreground=T.RED_BRIGHT)
+        tree.tag_configure(INFO, foreground=T.BLUE)
         return frame, tree
 
     def _text_area(self, parent: tk.Misc, *, height: int) -> tuple[tk.Frame, tk.Text]:
@@ -427,6 +429,7 @@ class SandboxApp(tk.Tk):
         self._build_saved_page()
         self._build_compatibility_page()
         self._build_diagnostics_page()
+        self._build_flow_pages()
         for page in self.pages.values():
             page.grid(row=0, column=0, sticky="nsew")
 
@@ -437,8 +440,8 @@ class SandboxApp(tk.Tk):
             brand,
             text="HW",
             font=font(11, "bold"),
-            bg=T.AMBER_BRIGHT,
-            fg=T.SIDEBAR,
+            bg=T.PURPLE_BRIGHT,
+            fg="#FFFFFF",
             padx=S(7),
             pady=S(6),
         ).pack(side="left")
@@ -457,6 +460,16 @@ class SandboxApp(tk.Tk):
         ).pack(fill="x", padx=S(22), pady=(0, S(8)))
 
         self.nav_items: dict[str, tuple[tk.Frame, tk.Button]] = {}
+        for key, text in (("home", "Games"), ("manage", "Profiles & Backups")):
+            self._nav_button(self.sidebar, key, text)
+        tk.Label(
+            self.sidebar,
+            text="ADVANCED",
+            font=font(8, "bold"),
+            bg=T.SIDEBAR,
+            fg=T.SIDEBAR_MUTED,
+            anchor="w",
+        ).pack(fill="x", padx=S(22), pady=(S(18), S(8)))
         for key, text in (
             ("workspace", "Workspace"),
             ("cleaner", "Cleaner"),
@@ -517,10 +530,10 @@ class SandboxApp(tk.Tk):
             relief="flat",
             bd=0,
             highlightthickness=0,
-            bg=T.AMBER_BRIGHT,
-            fg=T.SIDEBAR,
-            activebackground="#F59E0B",
-            activeforeground=T.SIDEBAR,
+            bg=T.PURPLE,
+            fg="#FFFFFF",
+            activebackground=T.PURPLE_DARK,
+            activeforeground="#FFFFFF",
             cursor="hand2",
             padx=S(8),
             pady=S(6),
@@ -2336,15 +2349,22 @@ class SandboxApp(tk.Tk):
     def _show_page(self, key: str) -> None:
         self.current_page = key
         self.pages[key].tkraise()
+        nav_key = "home" if key in ("game", "progress", "result") else key
         for name, (bar, button) in self.nav_items.items():
-            selected = name == key
-            bar.configure(bg=T.AMBER_BRIGHT if selected else T.SIDEBAR)
+            selected = name == nav_key
+            bar.configure(bg=T.PURPLE_BRIGHT if selected else T.SIDEBAR)
             button.configure(
                 bg=T.SIDEBAR_ACTIVE if selected else T.SIDEBAR,
                 fg="#FFFFFF" if selected else T.SIDEBAR_TEXT,
                 font=font(10, "bold") if selected else font(10),
             )
-        if key == "cleaner":
+        if key == "home":
+            self._render_home()
+        elif key == "game":
+            self._render_game()
+        elif key == "manage":
+            self._render_manage()
+        elif key == "cleaner":
             self._render_cleaner()
             if self._cleaner_plan is None and not self._cleaner_busy:
                 self._on_cleaner_scan()
@@ -2370,6 +2390,7 @@ class SandboxApp(tk.Tk):
             # the cryptography package (about 35 MB and 300 ms at startup).
             if self.current_page == "diagnostics":
                 self._render_diagnostics()
+            self._refresh_flow_views()
         finally:
             self._rendering = False
 
@@ -3479,9 +3500,9 @@ class SandboxApp(tk.Tk):
     def _on_close(self) -> None:
         service = self.service
         try:
-            if self._cleaner_busy and not messagebox.askyesno(
-                "Close while the cleaner is working?",
-                "A scan or cleanup is still running.\n\nIf cleanup is interrupted, the next launch restores files from the backup automatically.",
+            if (self._cleaner_busy or getattr(self, "_flow_busy", False)) and not messagebox.askyesno(
+                "Close while an operation is working?",
+                "An operation is still running.\n\nIf cleanup is interrupted, the next launch restores files from the backup automatically.",
                 parent=self,
                 icon="warning",
             ):

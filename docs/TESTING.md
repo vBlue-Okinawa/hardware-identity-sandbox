@@ -2,6 +2,14 @@
 
 Version 1.5.0, 2026-12-30. All automated tests use mock hardware data, mock host facts, temporary game-folder fixtures, isolated `--mock-cleaner` folders or parser-only PowerShell checks. They do not change hardware identifiers, firmware, TPM state, Windows features or real game installations.
 
+## Version 1.6.0 results
+
+- Full suite: **278 tests**, OK (`Ran 278 tests in 36.589s` during the final build on 2026-12-30). Earlier 1.5.0 releases had 269 tests.
+- New `tests/test_ui_flow.py` (9 tests): game cards, artwork loading, status badges, function explanations, independent Cleaner flow with progress/result/verified backup/restore, Cleaner cancellation, temporary profile lifecycle, persistent profile acknowledgement and persistence, management removal with backup, conflicting operation refusal, Robrun selection.
+- Existing 14 UI smoke tests and the 150% layout test still pass with the new dark theme and sidebar.
+- Packaged 1.6.0 executable copied to a temporary folder outside the project: `--version` = `Hardware Identity Sandbox 1.6.0`; headless diagnostics exit 0; mock-mode visual review of home, game functions, persistent warning, cleaner result and Profiles & Backups, with screenshots saved in `docs/screenshots/`.
+- Visual review limits: 100% scaling only by eye; real-host Cleaner confirmation, real installation cleaning, real Hyper-V/vTPM execution and non-100% DPI by eye were not tested here.
+
 ## Commands
 
 Recommended, using the local virtual environment:

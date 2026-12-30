@@ -2,6 +2,33 @@
 
 All notable changes to Hardware Identity Sandbox. Version numbers match the application, the executable resource and the documentation.
 
+## 1.6.0 - 2026-12-30
+
+### Redesigned game-first interface
+
+- New matte black and charcoal visual theme with muted purple accents, thin borders, amber warning accents and consistent spacing in `ui/theme.py`.
+- New primary flow (`ui/flow.py`): game selection -> game functions -> progress -> result. Detailed tabs from 1.5.0 stay under **Advanced**.
+- **Choose a game** screen shows supported games as selectable cards with bundled local artwork, installation status (`Ready`, `Not Installed`, `Requires Attention`), function availability and an Open button. Installation detection runs in a background thread and never blocks the UI.
+- **Game function screen** shows two independent cards: Cleaner and Identity Sandbox. Each card explains what the function does, what it affects, what it protects, backup and undo behaviour and restart needs.
+- **Identity Sandbox** offers Temporary Profile and Persistent Profile with clear lifecycle explanations and a launch button for the selected option.
+- **Persistent Profile risk acknowledgement** dialog with amber accents, a scrollable risk list, an unchecked acknowledgement checkbox and a Continue button that stays disabled until the box is ticked. Activation from Profiles & Backups goes through the same dialog.
+- **Progress screen** shows game, operation, stage, progress bar driven by real backend progress, a Cancel button for cleaner operations and stage text. Only one operation can run at a time.
+- **Result screen** shows status, duration, files processed, space recovered, backup status, skipped items, restart need, warnings and errors; includes Return to game, View Details and Restore backup buttons. Partial success and failure are not shown as complete success.
+- **Profiles & Backups** page shows the active profile, closes active environments, lists persistent profiles with created/updated/active status, activates (with warning) or removes profiles with confirmation, and opens profile and cleaner backup managers.
+- Cleaner flow checks free disk space before moving files and shows a clear error if space is insufficient.
+- Bundled original abstract cover art in `src/hw_identity_sandbox/ui/assets/` and PyInstaller data entry; the attached mockup and ROB RUN artwork files were not available in the workspace.
+
+### Tests and build
+
+- New `tests/test_ui_flow.py` with 9 tests: game cards, artwork, status badges, function explanations, independent cleaner run with verified backup and restore, cleaner flow cancellation, temporary profile lifecycle, persistent profile acknowledgement and persistence, management removal with backup, conflicting operation refusal and Robrun selection.
+- Full suite: 278 tests pass in 36.589 s during the final build. `ruff --check src tests --select F,E9` passes.
+- Final build: `dist\HWIdentitySandbox.exe` 15,191,821 bytes (14.5 MB), version 1.6.0. Packaged app verified from a copy outside the project folder: `--version`, headless diagnostics and mock-mode visual review with screenshots in `docs/screenshots/`.
+
+### Distribution
+
+- Prepared Windows ZIP package with the executable, a short quick-start text and `SHA256SUMS.txt`.
+- GitHub publication was not possible from this workspace: no Git remote is configured and no `gh` CLI or GitHub credentials are available.
+
 ## 1.5.0 - 2026-12-30
 
 ### Backup encryption and portable recovery

@@ -10,7 +10,7 @@ a = Analysis(
     ['packaging/launcher.py'],
     pathex=['src'],
     binaries=[],
-    datas=[],
+    datas=[('src/hw_identity_sandbox/ui/assets', 'hw_identity_sandbox/ui/assets')],
     # backup_crypto imports these lazily for passphrase backups, so name them
     # explicitly to make sure PyInstaller bundles the AES-GCM/scrypt backend.
     hiddenimports=[
