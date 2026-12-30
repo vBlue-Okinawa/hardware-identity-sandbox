@@ -41,6 +41,7 @@ class StoreSessionTests(unittest.TestCase):
         self.store.save_temporary(profile)
         second = self.store.open_session()
         self.assertEqual(second.discarded, 1)
+        self.assertEqual(second.previous_started_at, first.session.started_at)
         self.assertNotEqual(first.session.session_id, second.session.session_id)
         raw = json.loads(self.store.session_path.read_text(encoding="utf-8"))
         self.assertEqual(raw["temporary_profiles"], [])

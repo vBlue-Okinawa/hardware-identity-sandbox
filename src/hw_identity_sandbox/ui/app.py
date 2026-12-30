@@ -16,6 +16,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from .. import APP_NAME
+from ..backup_crypto import encryption_available
 from ..capabilities import HostCapabilities, MockCapabilityProvider, vtpm_readiness_reason
 from ..cleaner import (
     GROUP_LABELS,
@@ -23,6 +24,8 @@ from ..cleaner import (
     GROUP_RUST,
     GROUP_SANDBOX,
     BackupRecord,
+    CleanerCancelled,
+    CleanerError,
     CleanerService,
     CleanupCandidate,
     ScanResult,
@@ -99,10 +102,23 @@ class SandboxApp(tk.Tk):
         self._cleaner_plan: ScanResult | None = None
         self._cleaner_selected_id: str | None = None
         self._cleaner_busy = False
+        self._cleaner_scanning = False
+        self._cleaner_cancel_event: threading.Event | None = None
         self._cleaner_backups: list[BackupRecord] = []
         self._backup_window: tk.Toplevel | None = None
         self._bm_tree: ttk.Treeview | None = None
         self._bm_policy_vars: dict[str, tk.StringVar] = {}
+        self._bm_encrypt_var = tk.BooleanVar(value=False)
+        self._cleaner_backup_window: tk.Toplevel | None = None
+        self._cb_tree: ttk.Treeview | None = None
+        self._cb_detail: tk.Text | None = None
+        self._cb_status_var = tk.StringVar(value="")
+        self._cb_buttons: dict[str, tk.Button] = {}
+        self._folder_window: tk.Toplevel | None = None
+        self._folder_tree: ttk.Treeview | None = None
+        self._folder_rows: list[tuple[str, Path]] = []
+        self._folder_buttons: dict[str, tk.Button] = {}
+        self._folder_status_var = tk.StringVar(value="")
         self._toast_seq = 0
         self.current_page = "workspace"
 
@@ -820,12 +836,16 @@ class SandboxApp(tk.Tk):
         self.cleaner_progress = ttk.Progressbar(
             progress_row,
             mode="determinate",
-            length=S(210),
+            length=S(180),
             maximum=100,
             value=0,
             style="Hwis.Horizontal.TProgressbar",
         )
-        self.cleaner_progress.pack(side="right", padx=(S(12), 0))
+        self.cleaner_progress.pack(side="right", padx=(S(10), 0))
+        self.cleaner_cancel_btn = self._button(
+            progress_row, "Cancel scan", self._on_cleaner_cancel, "secondary"
+        )
+        self.cleaner_cancel_btn.pack(side="right", padx=(S(8), 0))
 
         # ---- preview
         preview_card, pi = self._card(body, T.TEAL)
@@ -885,8 +905,22 @@ class SandboxApp(tk.Tk):
             justify="left",
             wraplength=S(670),
         ).pack(fill="x", pady=(S(3), 0))
-        self.cleaner_restore_btn = self._button(row, "Restore last backup", self._on_cleaner_restore, "secondary")
-        self.cleaner_restore_btn.pack(side="right", anchor="center", padx=(S(12), 0))
+        backup_actions = tk.Frame(row, bg=T.CARD)
+        backup_actions.pack(side="right", anchor="center", padx=(S(12), 0))
+        self.cleaner_restore_btn = self._button(
+            backup_actions, "Restore last backup", self._on_cleaner_restore, "secondary"
+        )
+        self.cleaner_restore_btn.pack(fill="x")
+        backup_sub = tk.Frame(backup_actions, bg=T.CARD)
+        backup_sub.pack(fill="x", pady=(S(6), 0))
+        self.cleaner_backups_btn = self._button(
+            backup_sub, "Backups...", self._open_cleaner_backups, "secondary"
+        )
+        self.cleaner_backups_btn.pack(side="left", padx=(0, S(6)))
+        self.cleaner_folders_btn = self._button(
+            backup_sub, "Folders...", self._open_custom_paths, "secondary"
+        )
+        self.cleaner_folders_btn.pack(side="left")
 
     def _cleaner_selected_groups(self) -> list[str]:
         groups: list[str] = []
@@ -1025,6 +1059,11 @@ class SandboxApp(tk.Tk):
         else:
             self.cleaner_backup_var.set("No backups yet. Every cleaned file is stored in a backup that you can restore.")
         self._enable_button(self.cleaner_restore_btn, not busy and bool(backups), "secondary")
+        self._enable_button(self.cleaner_backups_btn, not busy and bool(backups), "secondary")
+        self._enable_button(self.cleaner_folders_btn, not busy, "secondary")
+        self._enable_button(self.cleaner_cancel_btn, busy and self._cleaner_scanning, "secondary")
+        self._render_cleaner_backup_window()
+        self._render_custom_paths()
 
     def _cleaner_candidate_by_id(self, candidate_id: str | None) -> CleanupCandidate | None:
         if candidate_id is None or self._cleaner_plan is None:
@@ -1139,25 +1178,47 @@ class SandboxApp(tk.Tk):
         if self._cleaner_busy or self._closing:
             return
         self._cleaner_busy = True
+        self._cleaner_scanning = True
+        self._cleaner_cancel_event = threading.Event()
         self.cleaner_status_var.set("Scanning approved locations...")
+        cancel_event = self._cleaner_cancel_event
         self._start_cleaner_job(
             "hwis-cleaner-scan",
-            lambda _emit: self.cleaner.scan(),
+            lambda _emit: self.cleaner.scan(cancel_event=cancel_event),
             lambda plan, error: self._cleaner_scan_done(plan, error, bool(auto)),
         )
         self._cleaner_progress_start()
         self._render_cleaner()
 
+    def _on_cleaner_cancel(self) -> None:
+        event = self._cleaner_cancel_event
+        if event is not None and self._cleaner_scanning and not self._closing:
+            event.set()
+            self.cleaner_status_var.set("Cancelling scan...")
+            self._enable_button(self.cleaner_cancel_btn, False, "secondary")
+
     def _cleaner_scan_done(self, plan: ScanResult | None, error: Exception | None, auto: bool = False) -> None:
         self._cleaner_busy = False
+        self._cleaner_scanning = False
+        self._cleaner_cancel_event = None
         self._cleaner_progress_stop()
         if self._closing:
             return
         self._refresh_cleaner_backups()
+        if isinstance(error, CleanerCancelled):
+            self.cleaner_status_var.set("Scan cancelled. No files were changed.")
+            self.cleaner_result_var.set("Scan cancelled. No files were changed. Scan again when you are ready.")
+            self._render_cleaner()
+            self._render_cleaner_backup_window()
+            return
         if error is not None or plan is None:
             self.cleaner_status_var.set("Scan failed.")
             self._render_cleaner()
-            messagebox.showerror(APP_NAME, f"Cleaner scan failed.\n\n{error}", parent=self)
+            messagebox.showerror(
+                APP_NAME,
+                f"Cleaner scan failed.\n\n{error}\n\nNo files were changed. Check Diagnostics, then scan again.",
+                parent=self,
+            )
             return
         self._cleaner_plan = plan
         self._cleaner_selected_id = None
@@ -1165,6 +1226,18 @@ class SandboxApp(tk.Tk):
             self.cleaner_result_var.set(self._cleaner_scan_summary(plan))
         self._render_cleaner()
         self._render_diagnostics()
+
+    def _cleaner_plan_locations(self, groups: list[str]) -> list[str]:
+        if self._cleaner_plan is None:
+            return []
+        locations: list[str] = []
+        for candidate in self._cleaner_plan.candidates_for(groups):
+            if candidate.kind != "files":
+                continue
+            root = str(candidate.root)
+            if root not in locations:
+                locations.append(root)
+        return locations
 
     def _cleaner_scan_summary(self, plan: ScanResult) -> str:
         files, size = ScanResult.totals(list(plan.candidates))
@@ -1183,11 +1256,31 @@ class SandboxApp(tk.Tk):
         groups = self._cleaner_selected_groups()
         if not groups:
             return
-        if not self._cleaner_plan.candidates_for(groups) and GROUP_SANDBOX not in groups:
+        candidates = self._cleaner_plan.candidates_for(groups)
+        if not candidates and GROUP_SANDBOX not in groups:
             return
+        isolated = bool(getattr(self.cleaner, "isolated", False))
+        if not isolated:
+            files, size = ScanResult.totals(candidates)
+            locations = self._cleaner_plan_locations(groups)
+            shown = "\n".join(f"- {location}" for location in locations[:8])
+            if len(locations) > 8:
+                shown += f"\n- ... and {len(locations) - 8} more folder(s)"
+            message = (
+                f"Clean {files} file(s) ({format_bytes(size)}) from real game or sandbox locations?\n\n"
+                f"{shown or '- Sandbox temporary profiles only'}\n\n"
+                "Every removed file is moved into a backup first. Saved data and protected folders are excluded.\n\n"
+                "Continue?"
+            )
+            if not messagebox.askyesno(
+                "Clean real files?", message, parent=self, icon="warning"
+            ):
+                return
         self._cleaner_busy = True
+        self._cleaner_scanning = False
         self.cleaner_status_var.set("Cleaning selected items...")
         plan = self._cleaner_plan
+        confirm_real = not isolated
 
         def work(emit):
             state = {"last": -1}
@@ -1199,7 +1292,7 @@ class SandboxApp(tk.Tk):
                     state["last"] = done
                     emit(done, total)
 
-            return self.cleaner.clean(plan, groups, progress=progress)
+            return self.cleaner.clean(plan, groups, progress=progress, confirm_real_host=confirm_real)
 
         self._start_cleaner_job(
             "hwis-cleaner-clean",
@@ -1258,20 +1351,23 @@ class SandboxApp(tk.Tk):
         parts.append(f"Finished in {result.duration_ms:.0f} ms.")
         return " ".join(parts)
 
-    def _on_cleaner_restore(self) -> None:
+    def _on_cleaner_restore(self, backup_id: str | None = None) -> None:
         if self._cleaner_busy or self._closing:
             return
         if not self._cleaner_backups:
             return
         self._cleaner_busy = True
-        self.cleaner_status_var.set("Restoring the latest backup...")
+        self._cleaner_scanning = False
+        label = "the latest backup" if backup_id is None else "the selected backup"
+        self.cleaner_status_var.set(f"Restoring {label}...")
         self._start_cleaner_job(
             "hwis-cleaner-restore",
-            lambda _emit: self.cleaner.restore_backup(),
+            lambda _emit: self.cleaner.restore_backup(backup_id),
             self._cleaner_restore_done,
         )
         self._cleaner_progress_start()
         self._render_cleaner()
+        self._render_cleaner_backup_window()
 
     def _cleaner_restore_done(self, result, error: Exception | None) -> None:
         self._cleaner_busy = False
@@ -1283,15 +1379,560 @@ class SandboxApp(tk.Tk):
             self.cleaner_status_var.set("Restore failed.")
             self.cleaner_result_var.set(f"Restore failed: {error}")
             self._render_cleaner()
-            messagebox.showerror(APP_NAME, f"Cleaner restore failed.\n\n{error}", parent=self)
+            self._render_cleaner_backup_window()
+            messagebox.showerror(
+                APP_NAME,
+                f"Cleaner restore failed.\n\n{error}\n\nThe backup was kept. Check Diagnostics, then try again.",
+                parent=self._cleaner_backup_window or self,
+            )
             return
         self.cleaner_result_var.set(result.message)
         self.cleaner_status_var.set("Restore finished. Refreshing preview...")
         self._cleaner_plan = None
         self._cleaner_selected_id = None
         self._render_cleaner()
+        self._render_cleaner_backup_window()
         self._render_diagnostics()
         self._on_cleaner_scan(auto=True)
+
+    # ------------------------------------------------------------------ cleaner backups dialog
+    def _open_cleaner_backups(self) -> None:
+        if self._cleaner_busy or self._closing:
+            return
+        window = self._cleaner_backup_window
+        if window is not None:
+            try:
+                if window.winfo_exists():
+                    window.deiconify()
+                    window.lift()
+                    window.focus_set()
+                    self._render_cleaner_backup_window()
+                    return
+            except tk.TclError:
+                pass
+        window = tk.Toplevel(self)
+        window.title(f"{APP_NAME} - Cleaner backups")
+        window.configure(bg=T.BG)
+        window.geometry(f"{S(980)}x{S(690)}")
+        window.minsize(S(820), S(600))
+        window.transient(self)
+        window.protocol("WM_DELETE_WINDOW", self._close_cleaner_backups)
+        self._cleaner_backup_window = window
+
+        header = tk.Frame(window, bg=T.BG)
+        header.pack(fill="x", padx=S(20), pady=(S(18), S(10)))
+        tk.Label(
+            header,
+            text="Cleaner backups",
+            font=font(15, "bold"),
+            bg=T.BG,
+            fg=T.TEXT,
+            anchor="w",
+        ).pack(anchor="w")
+        tk.Label(
+            header,
+            text="Restore, verify or delete an individual cleanup backup. Restore checks SHA-256 integrity first "
+            "and never overwrites existing files.",
+            font=font(9),
+            bg=T.BG,
+            fg=T.MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=S(900),
+        ).pack(anchor="w", pady=(S(3), 0))
+
+        table = tk.Frame(window, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER)
+        table.pack(fill="both", expand=True, padx=S(20))
+        frame, tree = self._tree(
+            table,
+            [
+                ("created", "Created", 145, True),
+                ("groups", "Game / option", 130, False),
+                ("files", "Files", 55, False),
+                ("size", "Content", 85, False),
+                ("stored", "Stored", 85, False),
+                ("integrity", "Integrity", 88, False),
+                ("encrypted", "Encrypted", 82, False),
+            ],
+            height=7,
+        )
+        frame.pack(fill="both", expand=True, padx=S(8), pady=S(8))
+        tree.bind("<<TreeviewSelect>>", self._on_cb_select)
+        self._cb_tree = tree
+
+        detail_frame, self._cb_detail = self._text_area(window, height=6)
+        detail_frame.pack(fill="x", padx=S(20), pady=(S(8), 0))
+
+        actions = tk.Frame(window, bg=T.BG)
+        actions.pack(fill="x", padx=S(20), pady=(S(12), S(6)))
+        self._cb_buttons = {}
+        for key, text, command, kind in (
+            ("restore", "Restore selected", self._on_cb_restore, "primary"),
+            ("delete", "Delete selected", self._on_cb_delete, "danger"),
+            ("verify", "Verify all", self._on_cb_verify, "secondary"),
+        ):
+            button = self._button(actions, text, command, kind)
+            button.pack(side="left", padx=(0, S(8)))
+            self._cb_buttons[key] = button
+        close_btn = self._button(actions, "Close", self._close_cleaner_backups, "secondary")
+        close_btn.pack(side="right")
+        tk.Label(
+            window,
+            textvariable=self._cb_status_var,
+            font=font(9),
+            bg=T.BG,
+            fg=T.MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=S(920),
+        ).pack(fill="x", padx=S(20), pady=(0, S(14)))
+        self._render_cleaner_backup_window()
+
+    def _close_cleaner_backups(self) -> None:
+        window = self._cleaner_backup_window
+        self._cleaner_backup_window = None
+        self._cb_tree = None
+        self._cb_detail = None
+        self._cb_buttons = {}
+        if window is not None:
+            try:
+                window.destroy()
+            except tk.TclError:
+                pass
+
+    def _render_cleaner_backup_window(self) -> None:
+        window = self._cleaner_backup_window
+        tree = self._cb_tree
+        if window is None or tree is None:
+            return
+        try:
+            if not window.winfo_exists() or not tree.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        selected = tree.selection()
+        selected_id = selected[0] if selected else None
+        try:
+            backups = self.cleaner.list_backups()
+            self._cleaner_backups = backups
+        except Exception as exc:
+            self._cb_status_var.set(f"Could not read cleaner backups: {exc}")
+            return
+        tree.delete(*tree.get_children())
+        ids: list[str] = []
+        for record in backups:
+            ids.append(record.backup_id)
+            groups = ", ".join(GROUP_LABELS.get(group, group) for group in record.groups)
+            tree.insert(
+                "",
+                "end",
+                iid=record.backup_id,
+                values=(
+                    _format_local(record.created_at),
+                    groups,
+                    record.file_count,
+                    format_bytes(record.size_bytes),
+                    format_bytes(record.stored_bytes or record.size_bytes),
+                    "SHA-256" if record.verified else "Legacy",
+                    "DPAPI" if record.encrypted else "Off",
+                ),
+            )
+        if selected_id in ids:
+            tree.selection_set(selected_id)
+            tree.focus(selected_id)
+        stored_total = sum(record.stored_bytes or record.size_bytes for record in backups)
+        content_total = sum(record.size_bytes for record in backups)
+        self._cb_status_var.set(
+            f"{len(backups)} backup(s) · {format_bytes(stored_total)} stored · "
+            f"{format_bytes(content_total)} original content. Existing files are never overwritten on restore."
+        )
+        self._on_cb_select()
+
+    def _cb_selected_id(self) -> str | None:
+        tree = self._cb_tree
+        if tree is None:
+            return None
+        try:
+            selection = tree.selection()
+        except tk.TclError:
+            return None
+        return selection[0] if selection else None
+
+    def _on_cb_select(self, _event=None) -> None:
+        tree = self._cb_tree
+        detail = self._cb_detail
+        if tree is None or detail is None:
+            return
+        try:
+            if not tree.winfo_exists() or not detail.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        selected = self._cb_selected_id()
+        record = next((item for item in self._cleaner_backups if item.backup_id == selected), None)
+        detail.configure(state=tk.NORMAL)
+        detail.delete("1.0", "end")
+        if record is None:
+            detail.insert("1.0", "Select a backup to see its creation date, original locations, integrity status and storage use.")
+        else:
+            groups = ", ".join(GROUP_LABELS.get(group, group) for group in record.groups)
+            lines = [
+                f"Created: {_format_local(record.created_at)}",
+                f"Games: {groups} · Files: {record.file_count}",
+                f"Original content: {format_bytes(record.size_bytes)} · Backup storage: "
+                f"{format_bytes(record.stored_bytes or record.size_bytes)}",
+                "Integrity: SHA-256 checksums recorded. Use Verify all to read and check every backup file."
+                if record.verified
+                else "Integrity: legacy backup without checksums. Size is checked on restore.",
+                "Encryption: Windows DPAPI (same Windows user and this computer only)."
+                if record.encrypted
+                else "Encryption: off (backup files are stored unencrypted).",
+                "Original locations:",
+            ]
+            shown = record.locations[:8]
+            lines.extend(f"  {location}" for location in shown)
+            if len(record.locations) > len(shown):
+                lines.append(f"  ... and {len(record.locations) - len(shown)} more folder(s).")
+            detail.insert("1.0", "\n".join(lines))
+        detail.configure(state=tk.DISABLED)
+        has_selection = record is not None and not self._cleaner_busy
+        self._enable_button(self._cb_buttons.get("restore"), has_selection, "primary")
+        self._enable_button(self._cb_buttons.get("delete"), has_selection, "danger")
+        self._enable_button(self._cb_buttons.get("verify"), not self._cleaner_busy, "secondary")
+
+    def _on_cb_restore(self) -> None:
+        if self._cleaner_busy or self._closing:
+            return
+        backup_id = self._cb_selected_id()
+        if backup_id is None:
+            return
+        record = next((item for item in self._cleaner_backups if item.backup_id == backup_id), None)
+        if record is None:
+            self._render_cleaner_backup_window()
+            return
+        message = (
+            f"Restore {record.file_count} file(s) ({format_bytes(record.size_bytes)}) from the backup created "
+            f"{_format_local(record.created_at)}?\n\n"
+            "SHA-256 integrity is checked first. Existing files are never overwritten; only missing files are restored."
+        )
+        if not messagebox.askyesno(
+            "Restore selected cleaner backup?", message, parent=self._cleaner_backup_window, icon="question"
+        ):
+            return
+        self._on_cleaner_restore(backup_id)
+
+    def _on_cb_delete(self) -> None:
+        if self._cleaner_busy or self._closing:
+            return
+        backup_id = self._cb_selected_id()
+        if backup_id is None:
+            return
+        record = next((item for item in self._cleaner_backups if item.backup_id == backup_id), None)
+        if record is None:
+            self._render_cleaner_backup_window()
+            return
+        if not messagebox.askyesno(
+            "Delete selected cleaner backup?",
+            f"Delete the backup from {_format_local(record.created_at)} permanently?\n\n"
+            f"It contains {record.file_count} file(s) ({format_bytes(record.size_bytes)}). "
+            "Deleted files in this backup can no longer be restored. This cannot be undone.",
+            parent=self._cleaner_backup_window,
+            icon="warning",
+        ):
+            return
+        self._cleaner_busy = True
+        self._cleaner_scanning = False
+        self.cleaner_status_var.set("Deleting selected cleaner backup...")
+        self._cb_status_var.set("Deleting selected backup...")
+        self._start_cleaner_job(
+            "hwis-cleaner-delete",
+            lambda _emit: self.cleaner.delete_backup(backup_id),
+            self._cleaner_delete_done,
+        )
+        self._cleaner_progress_start()
+        self._render_cleaner()
+
+    def _cleaner_delete_done(self, deleted, error: Exception | None) -> None:
+        self._cleaner_busy = False
+        self._cleaner_progress_stop()
+        if self._closing:
+            return
+        self._refresh_cleaner_backups()
+        self._render_cleaner()
+        self._render_cleaner_backup_window()
+        if error is not None:
+            self._cb_status_var.set(f"Could not delete the backup: {error}. The backup was kept.")
+            messagebox.showerror(
+                APP_NAME,
+                f"Could not delete the cleaner backup.\n\n{error}\n\nThe backup was kept. Close files that use it and try again.",
+                parent=self._cleaner_backup_window or self,
+            )
+            return
+        if not deleted:
+            self._cb_status_var.set("The selected backup was not found.")
+            return
+        self._cb_status_var.set("Deleted selected backup.")
+        self._toast("Deleted selected cleaner backup.")
+        self._render_diagnostics()
+
+    def _on_cb_verify(self) -> None:
+        if self._cleaner_busy or self._closing:
+            return
+        self._cleaner_busy = True
+        self._cleaner_scanning = False
+        self._cb_status_var.set("Checking backup files and SHA-256 checksums...")
+        self._start_cleaner_job(
+            "hwis-cleaner-verify",
+            lambda _emit: self.cleaner.verify_backups(),
+            self._cleaner_verify_done,
+        )
+        self._cleaner_progress_start()
+        self._render_cleaner()
+
+    def _cleaner_verify_done(self, report, error: Exception | None) -> None:
+        self._cleaner_busy = False
+        self._cleaner_progress_stop()
+        if self._closing:
+            return
+        self._render_cleaner()
+        self._render_cleaner_backup_window()
+        if error is not None or report is None:
+            self._cb_status_var.set(f"Integrity check failed: {error}")
+            messagebox.showerror(
+                APP_NAME,
+                f"Could not verify the cleaner backups.\n\n{error}\n\nCheck that the backup folder is readable, then try again.",
+                parent=self._cleaner_backup_window or self,
+            )
+            return
+        text = (
+            f"Integrity check: {report.verified} verified, {report.legacy} legacy, "
+            f"{report.failed} failed · {report.total_files} file(s) · {format_bytes(report.total_bytes)}."
+        )
+        if report.issues:
+            text += f" First problem: {report.issues[0]}"
+        self._cb_status_var.set(text)
+        self._toast(
+            f"Cleaner backup integrity: {report.verified} verified, {report.failed} failed.",
+            kind="error" if report.failed else "ok",
+        )
+
+    # ------------------------------------------------------------------ custom folder dialog
+    def _open_custom_paths(self) -> None:
+        if self._cleaner_busy or self._closing:
+            return
+        window = self._folder_window
+        if window is not None:
+            try:
+                if window.winfo_exists():
+                    window.deiconify()
+                    window.lift()
+                    window.focus_set()
+                    self._render_custom_paths()
+                    return
+            except tk.TclError:
+                pass
+        window = tk.Toplevel(self)
+        window.title(f"{APP_NAME} - Custom installation folders")
+        window.configure(bg=T.BG)
+        window.geometry(f"{S(800)}x{S(540)}")
+        window.minsize(S(680), S(460))
+        window.transient(self)
+        window.protocol("WM_DELETE_WINDOW", self._close_custom_paths)
+        self._folder_window = window
+
+        header = tk.Frame(window, bg=T.BG)
+        header.pack(fill="x", padx=S(20), pady=(S(18), S(10)))
+        tk.Label(
+            header,
+            text="Custom installation folders",
+            font=font(15, "bold"),
+            bg=T.BG,
+            fg=T.TEXT,
+            anchor="w",
+        ).pack(anchor="w")
+        tk.Label(
+            header,
+            text="Add a game folder here instead of editing settings.json. Each folder is checked for game files "
+            "before it is saved. Removing a folder never deletes its files.",
+            font=font(9),
+            bg=T.BG,
+            fg=T.MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=S(740),
+        ).pack(anchor="w", pady=(S(3), 0))
+
+        table = tk.Frame(window, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER)
+        table.pack(fill="both", expand=True, padx=S(20))
+        frame, tree = self._tree(
+            table,
+            [
+                ("game", "Game", 150, False),
+                ("path", "Folder", 520, True),
+            ],
+            height=7,
+        )
+        frame.pack(fill="both", expand=True, padx=S(8), pady=S(8))
+        tree.bind("<<TreeviewSelect>>", self._on_folder_select)
+        self._folder_tree = tree
+        tk.Label(
+            window,
+            text="Rust folders need RustClient.exe or RustClient_Data. Robrun folders need Robrun.exe "
+            "(or another ROB RUN name) or Robrun_Data.",
+            font=font(9),
+            bg=T.BG,
+            fg=T.MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=S(740),
+        ).pack(fill="x", padx=S(20), pady=(S(8), 0))
+
+        actions = tk.Frame(window, bg=T.BG)
+        actions.pack(fill="x", padx=S(20), pady=(S(12), S(6)))
+        self._folder_buttons = {}
+        for key, text, command in (
+            ("rust", "Add Rust folder...", lambda: self._on_folder_add(GROUP_RUST)),
+            ("robrun", "Add Robrun folder...", lambda: self._on_folder_add(GROUP_ROBRUN)),
+            ("remove", "Remove selected", self._on_folder_remove),
+        ):
+            button = self._button(actions, text, command, "secondary")
+            button.pack(side="left", padx=(0, S(8)))
+            self._folder_buttons[key] = button
+        close_btn = self._button(actions, "Close", self._close_custom_paths, "secondary")
+        close_btn.pack(side="right")
+        tk.Label(
+            window,
+            textvariable=self._folder_status_var,
+            font=font(9),
+            bg=T.BG,
+            fg=T.MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=S(750),
+        ).pack(fill="x", padx=S(20), pady=(0, S(14)))
+        self._render_custom_paths()
+
+    def _close_custom_paths(self) -> None:
+        window = self._folder_window
+        self._folder_window = None
+        self._folder_tree = None
+        self._folder_rows = []
+        self._folder_buttons = {}
+        if window is not None:
+            try:
+                window.destroy()
+            except tk.TclError:
+                pass
+
+    def _render_custom_paths(self) -> None:
+        window = self._folder_window
+        tree = self._folder_tree
+        if window is None or tree is None:
+            return
+        try:
+            if not window.winfo_exists() or not tree.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        selected = tree.selection()
+        selected_index = selected[0] if selected else None
+        try:
+            paths = self.cleaner.custom_paths()
+        except Exception as exc:
+            self._folder_status_var.set(f"Could not read custom folders: {exc}")
+            return
+        rows: list[tuple[str, Path]] = []
+        for group, key in ((GROUP_RUST, "rust"), (GROUP_ROBRUN, "robrun")):
+            for path in paths.get(key, ()):
+                rows.append((group, path))
+        self._folder_rows = rows
+        tree.delete(*tree.get_children())
+        for index, (group, path) in enumerate(rows):
+            tree.insert("", "end", iid=str(index), values=(GROUP_LABELS.get(group, group), str(path)))
+        if selected_index is not None and selected_index in {str(i) for i in range(len(rows))}:
+            tree.selection_set(selected_index)
+            tree.focus(selected_index)
+        total = len(rows)
+        self._folder_status_var.set(
+            f"{total} custom folder(s) saved. Changes are saved immediately and a rescan starts automatically."
+            if total
+            else "No custom folders saved. Use the buttons above to add one."
+        )
+        busy = self._cleaner_busy
+        has_selection = bool(tree.selection()) and not busy
+        for key in ("rust", "robrun"):
+            self._enable_button(self._folder_buttons.get(key), not busy, "secondary")
+        self._enable_button(self._folder_buttons.get("remove"), has_selection, "secondary")
+
+    def _on_folder_select(self, _event=None) -> None:
+        tree = self._folder_tree
+        if tree is None:
+            return
+        try:
+            has_selection = bool(tree.selection()) and not self._cleaner_busy
+        except tk.TclError:
+            return
+        self._enable_button(self._folder_buttons.get("remove"), has_selection, "secondary")
+
+    def _selected_custom_folder(self) -> tuple[str, Path] | None:
+        tree = self._folder_tree
+        if tree is None:
+            return None
+        try:
+            selection = tree.selection()
+        except tk.TclError:
+            return None
+        if not selection:
+            return None
+        try:
+            return self._folder_rows[int(selection[0])]
+        except (ValueError, IndexError):
+            return None
+
+    def _on_folder_add(self, group: str) -> None:
+        if self._cleaner_busy or self._closing:
+            return
+        folder = filedialog.askdirectory(
+            parent=self._folder_window or self,
+            title="Choose Rust installation folder" if group == GROUP_RUST else "Choose Robrun installation folder",
+            mustexist=True,
+        )
+        if not folder:
+            return
+        try:
+            self.cleaner.add_custom_path(group, folder)
+        except (CleanerError, SandboxError) as exc:
+            self._folder_status_var.set(f"Folder not added: {exc}")
+            messagebox.showerror(
+                APP_NAME, f"The folder was not added.\n\n{exc}", parent=self._folder_window or self
+            )
+            return
+        self._folder_status_var.set(f"Added {GROUP_LABELS.get(group, group)} folder. The setting was saved.")
+        self._render_custom_paths()
+        self._toast(f"Added custom {GROUP_LABELS.get(group, group)} folder.")
+        if not self._cleaner_busy:
+            self._on_cleaner_scan(auto=True)
+
+    def _on_folder_remove(self) -> None:
+        if self._cleaner_busy or self._closing:
+            return
+        selected = self._selected_custom_folder()
+        if selected is None:
+            return
+        group, path = selected
+        try:
+            self.cleaner.remove_custom_path(group, path)
+        except (CleanerError, SandboxError) as exc:
+            self._folder_status_var.set(f"Folder not removed: {exc}")
+            messagebox.showerror(
+                APP_NAME, f"The folder was not removed.\n\n{exc}", parent=self._folder_window or self
+            )
+            return
+        self._folder_status_var.set("Removed the custom folder. No files on disk were deleted.")
+        self._render_custom_paths()
+        self._toast("Removed custom installation folder.")
+        if not self._cleaner_busy:
+            self._on_cleaner_scan(auto=True)
 
     # ------------------------------------------------------------------ saved page
     def _build_saved_page(self) -> None:
@@ -2300,6 +2941,36 @@ class SandboxApp(tk.Tk):
             )
             entry.pack(anchor="w", pady=(S(3), 0), ipady=S(4))
             self._bm_policy_vars[key] = var
+        encrypt_row = tk.Frame(policy_inner, bg=T.SUBTLE_BG)
+        encrypt_row.pack(fill="x", pady=(S(8), 0))
+        self._bm_encrypt_check = tk.Checkbutton(
+            encrypt_row,
+            text="Encrypt new backups with Windows DPAPI (same Windows user and computer only)",
+            variable=self._bm_encrypt_var,
+            font=font(9),
+            bg=T.SUBTLE_BG,
+            fg=T.TEXT,
+            activebackground=T.SUBTLE_BG,
+            activeforeground=T.TEXT,
+            selectcolor=T.CARD,
+            anchor="w",
+            justify="left",
+            bd=0,
+            highlightthickness=0,
+            padx=0,
+            cursor="hand2",
+        )
+        self._bm_encrypt_check.pack(anchor="w")
+        if not encryption_available():
+            self._bm_encrypt_check.configure(state=tk.DISABLED)
+            tk.Label(
+                encrypt_row,
+                text="Backup encryption is not available on this system (needs Windows DPAPI).",
+                font=font(8),
+                bg=T.SUBTLE_BG,
+                fg=T.MUTED,
+                anchor="w",
+            ).pack(anchor="w", pady=(S(2), 0))
         policy_buttons = tk.Frame(policy_inner, bg=T.SUBTLE_BG)
         policy_buttons.pack(fill="x", pady=(S(9), 0))
         self._bm_save_policy_btn = self._button(policy_buttons, "Save limits", self._on_bm_save_policy, "secondary")
@@ -2328,6 +2999,7 @@ class SandboxApp(tk.Tk):
         self._bm_policy_vars["age"].set(f"{policy.max_age_days:g}")
         self._bm_policy_vars["count"].set(str(policy.max_backups))
         self._bm_policy_vars["mb"].set(f"{policy.max_total_mb:g}")
+        self._bm_encrypt_var.set(bool(self.service.backup_encryption_enabled))
 
     def _close_backup_manager(self) -> None:
         window = self._backup_window
@@ -2504,20 +3176,35 @@ class SandboxApp(tk.Tk):
                 parent=self._backup_window,
             )
             return
+        desired_encryption = bool(self._bm_encrypt_var.get())
+        if desired_encryption and not encryption_available():
+            messagebox.showerror(
+                APP_NAME,
+                "Backup encryption needs Windows DPAPI and is not available on this system. "
+                "Turn encryption off, then save again.",
+                parent=self._backup_window,
+            )
+            return
         try:
             removed = self.service.update_backup_policy(
                 max_age_days=age, max_backups=count, max_total_mb=mb
             )
+            self.service.update_backup_encryption(desired_encryption)
         except SandboxError as exc:
-            messagebox.showerror(APP_NAME, str(exc), parent=self._backup_window)
+            messagebox.showerror(
+                APP_NAME, f"Backup settings were not saved.\n\n{exc}", parent=self._backup_window
+            )
             return
         self._load_bm_policy_vars()
         self.refresh_all()
         self._render_backup_manager()
+        encryption_text = "on" if desired_encryption else "off"
         self._bm_status_var.set(
-            f"Backup limits saved. Removed {removed} expired backup(s)."
+            f"Backup limits saved. Removed {removed} expired backup(s). New backups encryption: {encryption_text}."
         )
-        self._toast(f"Backup limits saved. Removed {removed} expired backup(s).")
+        self._toast(
+            f"Backup limits saved. Removed {removed} expired backup(s). New backups encryption: {encryption_text}."
+        )
 
     def _on_bm_prune(self) -> None:
         try:

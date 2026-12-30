@@ -115,11 +115,13 @@ class AppSettings:
     backup_policy: BackupPolicy = field(default_factory=BackupPolicy)
     custom_rust_paths: tuple[Path, ...] = ()
     custom_robrun_paths: tuple[Path, ...] = ()
+    encrypt_backups: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema_version": SETTINGS_SCHEMA,
             "backups": self.backup_policy.to_dict(),
+            "backup_security": {"encrypt_backups": bool(self.encrypt_backups)},
             "custom_game_paths": {
                 "rust": [str(path) for path in self.custom_rust_paths],
                 "robrun": [str(path) for path in self.custom_robrun_paths],
@@ -163,11 +165,21 @@ class AppSettings:
                     paths.append(candidate)
             return tuple(paths)
 
+        raw_security = data.get("backup_security", {})
+        if not isinstance(raw_security, dict):
+            warnings.append("Backup security settings must be an object; backup encryption is off.")
+            raw_security = {}
+        encrypt_backups = raw_security.get("encrypt_backups", False)
+        if not isinstance(encrypt_backups, bool):
+            warnings.append("Backup setting 'encrypt_backups' must be true or false; encryption is off.")
+            encrypt_backups = False
+
         return (
             cls(
                 backup_policy=policy,
                 custom_rust_paths=parse_paths("rust"),
                 custom_robrun_paths=parse_paths("robrun"),
+                encrypt_backups=encrypt_backups,
             ),
             warnings,
         )

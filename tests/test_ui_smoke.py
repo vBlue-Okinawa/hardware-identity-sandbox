@@ -8,7 +8,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from hw_identity_sandbox.capabilities import MockCapabilityProvider
-from hw_identity_sandbox.cleaner import CleanerService
+from hw_identity_sandbox.backup_crypto import encryption_available
+from hw_identity_sandbox.cleaner import GROUP_RUST, CleanerService
 from hw_identity_sandbox.inventory import MockInventoryProvider
 from hw_identity_sandbox.errors import StorageError
 from hw_identity_sandbox.service import SandboxService
@@ -456,7 +457,18 @@ class UiSmokeTests(unittest.TestCase):
             "app._open_backup_manager()\n"
             "app.update_idletasks()\n"
             "assert app._backup_window is not None\n"
+            "assert app._backup_window.winfo_width() >= S(760), app._backup_window.winfo_width()\n"
             "app._close_backup_manager()\n"
+            "app._open_cleaner_backups()\n"
+            "app.update_idletasks()\n"
+            "assert app._cleaner_backup_window is not None\n"
+            "assert app._cleaner_backup_window.winfo_width() >= S(820), app._cleaner_backup_window.winfo_width()\n"
+            "app._close_cleaner_backups()\n"
+            "app._open_custom_paths()\n"
+            "app.update_idletasks()\n"
+            "assert app._folder_window is not None\n"
+            "assert app._folder_window.winfo_width() >= S(680), app._folder_window.winfo_width()\n"
+            "app._close_custom_paths()\n"
             "geometry = app.geometry().split('+')[0]\n"
             "width, height = (int(part) for part in geometry.split('x'))\n"
             "assert width >= S(900), (width, S(900))\n"
@@ -482,6 +494,127 @@ class UiSmokeTests(unittest.TestCase):
             self.skipTest("Tk could not create a window in this environment.")
         self.assertEqual(completed.returncode, 0, msg=completed.stdout + completed.stderr)
         self.assertIn("DPI_OK", completed.stdout)
+
+    def test_cleaner_backups_dialog_metadata_selected_restore_verify_delete(self):
+        rust_temp = self.env_temp / "Rust"
+        first_file = _write_fixture(rust_temp / "first.tmp", b"first-backup")
+        app = self.app
+        app._show_page("cleaner")
+        self._wait_cleaner()
+        app._on_cleaner_clean()
+        self._wait_cleaner()
+        self.assertFalse(first_file.exists())
+        second_file = _write_fixture(rust_temp / "second.tmp", b"second-backup")
+        app._on_cleaner_scan()
+        self._wait_cleaner()
+        app._on_cleaner_clean()
+        self._wait_cleaner()
+        self.assertFalse(second_file.exists())
+        self.assertGreaterEqual(len(app._cleaner_backups), 2)
+
+        app._open_cleaner_backups()
+        self._pump()
+        self.assertIsNotNone(app._cleaner_backup_window)
+        rows = app._cb_tree.get_children()
+        self.assertGreaterEqual(len(rows), 2)
+        values = app._cb_tree.item(rows[0], "values")
+        self.assertIn("Rust", values[1])
+        self.assertEqual(values[5], "SHA-256")
+        self.assertEqual(values[6], "Off")
+        self.assertIn("stored", app._cb_status_var.get())
+
+        older_row = rows[-1]
+        app._cb_tree.selection_set(older_row)
+        app._on_cb_select()
+        self._pump()
+        detail = app._cb_detail.get("1.0", "end")
+        self.assertIn("Created:", detail)
+        self.assertIn("Original locations:", detail)
+        self.assertIn(str(rust_temp), detail)
+        self.assertIn("Integrity: SHA-256", detail)
+        self.assertEqual(str(app._cb_buttons["restore"]["state"]), "normal")
+        self.assertEqual(str(app._cb_buttons["delete"]["state"]), "normal")
+
+        with patch("hw_identity_sandbox.ui.app.messagebox.askyesno", return_value=True):
+            app._on_cb_restore()
+        self._wait_cleaner()
+        self.assertTrue(first_file.exists())
+        self.assertEqual(first_file.read_bytes(), b"first-backup")
+        self.assertEqual(len(app._cb_tree.get_children()), 1)
+
+        app._cb_tree.selection_set(app._cb_tree.get_children()[0])
+        app._on_cb_select()
+        app._on_cb_verify()
+        self._wait_cleaner()
+        self.assertIn("Integrity check", app._cb_status_var.get())
+        self.assertIn("1 verified", app._cb_status_var.get())
+
+        app._cb_tree.selection_set(app._cb_tree.get_children()[0])
+        with patch("hw_identity_sandbox.ui.app.messagebox.askyesno", return_value=True):
+            app._on_cb_delete()
+        self._wait_cleaner()
+        self.assertEqual(app._cb_tree.get_children(), ())
+        self.assertEqual(app.cleaner.list_backups(), [])
+        app._close_cleaner_backups()
+        self.assertIsNone(app._cleaner_backup_window)
+
+    def test_custom_folder_picker_adds_valid_folder_and_rejects_invalid(self):
+        app = self.app
+        app._open_custom_paths()
+        self._pump()
+        self.assertIsNotNone(app._folder_window)
+        self.assertEqual(app._folder_tree.get_children(), ())
+
+        rust = Path(self._temp.name) / "PortableRust"
+        _write_fixture(rust / "RustClient.exe", b"MZ-fixture")
+        plain = Path(self._temp.name) / "PlainFolder"
+        plain.mkdir()
+        with patch("hw_identity_sandbox.ui.app.filedialog.askdirectory", return_value=str(plain)), patch(
+            "hw_identity_sandbox.ui.app.messagebox.showerror"
+        ) as show:
+            app._on_folder_add(GROUP_RUST)
+        self.assertTrue(show.called)
+        self.assertIn("RustClient.exe", app._folder_status_var.get())
+        self.assertEqual(app.cleaner.custom_paths()["rust"], ())
+
+        with patch("hw_identity_sandbox.ui.app.filedialog.askdirectory", return_value=str(rust)):
+            app._on_folder_add(GROUP_RUST)
+        self._wait_cleaner()
+        self.assertEqual(app.cleaner.custom_paths()["rust"], (rust,))
+        self.assertEqual(len(app._folder_tree.get_children()), 1)
+        self.assertIn("Rust", app._folder_tree.item("0", "values")[0])
+        self.assertIn(str(rust), app._folder_tree.item("0", "values")[1])
+
+        app._folder_tree.selection_set("0")
+        app._on_folder_select()
+        app._on_folder_remove()
+        self._wait_cleaner()
+        self.assertEqual(app.cleaner.custom_paths()["rust"], ())
+        self.assertTrue((rust / "RustClient.exe").exists())
+        app._close_custom_paths()
+        self.assertIsNone(app._folder_window)
+
+    @unittest.skipUnless(encryption_available(), "Windows DPAPI is not available")
+    def test_backup_manager_encryption_checkbox_saves_setting(self):
+        app = self.app
+        app._open_backup_manager()
+        self._pump()
+        self.assertFalse(app._bm_encrypt_var.get())
+        app._bm_encrypt_var.set(True)
+        app._on_bm_save_policy()
+        self._pump()
+        self.assertTrue(self.service.backup_encryption_enabled)
+        self.assertIn("limits saved", app._bm_status_var.get().lower())
+        self.assertIn("encryption: on", app._bm_status_var.get().lower())
+        app._close_backup_manager()
+        app._open_backup_manager()
+        self._pump()
+        self.assertTrue(app._bm_encrypt_var.get())
+        app._bm_encrypt_var.set(False)
+        app._on_bm_save_policy()
+        self._pump()
+        self.assertFalse(self.service.backup_encryption_enabled)
+        app._close_backup_manager()
 
     def test_cleaner_handles_empty_environment(self):
         app = self.app

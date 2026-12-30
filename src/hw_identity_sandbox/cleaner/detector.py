@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
 
+from ..isolation import is_within_boundary
 from .models import (
     GROUP_ROBRUN,
     GROUP_RUST,
@@ -203,11 +204,35 @@ def _looks_like_robrun_install(path: Path) -> bool:
     return False
 
 
+def custom_path_error(group: str, path: Path | str) -> str | None:
+    """Return a clear reason when a folder cannot be a custom game path."""
+    candidate = Path(path).expanduser()
+    if not candidate.is_absolute():
+        return "Choose a full folder path. Relative paths are not supported."
+    if not _existing_dir(candidate):
+        return f"The folder '{candidate}' does not exist or cannot be read. Choose an existing game folder."
+    if group == GROUP_RUST and not _looks_like_rust_install(candidate):
+        return (
+            "This folder does not look like a Rust installation. "
+            "Choose the folder that contains RustClient.exe or RustClient_Data."
+        )
+    if group == GROUP_ROBRUN and not _looks_like_robrun_install(candidate):
+        return (
+            "This folder does not look like a Robrun installation. "
+            "Choose the folder that contains Robrun.exe (or another ROB RUN name) or Robrun_Data."
+        )
+    return None
+
+
 def _path_key(path: Path) -> str:
     return os.path.normcase(os.path.abspath(str(path)))
 
 
-def _read_steam_libraries(env: EnvironmentPaths, steam_roots: tuple[Path, ...] | list[Path] = ()) -> list[Path]:
+def _read_steam_libraries(
+    env: EnvironmentPaths,
+    steam_roots: tuple[Path, ...] | list[Path] = (),
+    isolation_root: Path | None = None,
+) -> list[Path]:
     """Read Steam's library list and return candidate library root folders."""
     libraries: list[Path] = []
     seen_libraries: set[str] = set()
@@ -215,6 +240,8 @@ def _read_steam_libraries(env: EnvironmentPaths, steam_roots: tuple[Path, ...] |
     seen_roots: set[str] = set()
 
     def add_root(candidate: Path) -> None:
+        if isolation_root is not None and not is_within_boundary(candidate, isolation_root):
+            return
         key = _path_key(candidate)
         if key not in seen_roots and _existing_dir(candidate):
             seen_roots.add(key)
@@ -240,6 +267,8 @@ def _read_steam_libraries(env: EnvironmentPaths, steam_roots: tuple[Path, ...] |
             for match in re.finditer(r'"path"\s+"([^"]+)"', text, flags=re.IGNORECASE):
                 raw = match.group(1).replace("\\\\", "\\")
                 path = Path(raw)
+                if isolation_root is not None and not is_within_boundary(path, isolation_root):
+                    continue
                 path_key = _path_key(path)
                 if _existing_dir(path) and path_key not in seen_libraries:
                     seen_libraries.add(path_key)
@@ -257,23 +286,29 @@ def detect_installations(
     *,
     steam_roots: tuple[Path, ...] | list[Path] = (),
     custom_paths: Mapping[str, tuple[Path, ...] | list[Path]] | None = None,
+    isolation_root: Path | None = None,
 ) -> tuple[DetectedInstallation, ...]:
     """Detect Rust and Robrun from known folders, uninstall entries and custom paths."""
     entries = registry_entries if registry_entries is not None else WindowsRegistryReader().read_uninstall_entries()
     custom = custom_paths or {}
+
+    def in_boundary(path: Path) -> bool:
+        return isolation_root is None or is_within_boundary(path, isolation_root)
     rust_installs: list[Path] = []
     rust_data: list[Path] = []
     rust_basis: list[str] = []
     seen_rust: set[str] = set()
 
     def add_rust_install(path: Path, basis: str) -> None:
+        if not in_boundary(path):
+            return
         key = _path_key(path)
         if _existing_dir(path) and key not in seen_rust:
             seen_rust.add(key)
             rust_installs.append(path)
             rust_basis.append(basis)
 
-    for library in _read_steam_libraries(env, steam_roots):
+    for library in _read_steam_libraries(env, steam_roots, isolation_root):
         add_rust_install(library / "steamapps" / "common" / "Rust", "Steam library")
     for entry in entries:
         if _normal_game_name(entry.get("displayname", "")) != "rust":
@@ -287,7 +322,7 @@ def detect_installations(
             add_rust_install(candidate, "Custom path")
     if env.local_appdata is not None:
         data_dir = env.local_appdata / "Rust"
-        if _existing_dir(data_dir):
+        if in_boundary(data_dir) and _existing_dir(data_dir):
             rust_data.append(data_dir)
             if not rust_installs:
                 rust_basis.append("Local data folder")
@@ -299,6 +334,8 @@ def detect_installations(
     seen_robrun_data: set[str] = set()
 
     def add_robrun_install(path: Path, basis: str) -> None:
+        if not in_boundary(path):
+            return
         key = _path_key(path)
         if _existing_dir(path) and key not in seen_robrun_installs:
             seen_robrun_installs.add(key)
@@ -306,6 +343,8 @@ def detect_installations(
             robrun_basis.append(basis)
 
     def add_robrun_data(path: Path, basis: str) -> None:
+        if not in_boundary(path):
+            return
         key = _path_key(path)
         if _existing_dir(path) and key not in seen_robrun_data:
             seen_robrun_data.add(key)
@@ -374,8 +413,13 @@ def build_rules(
     env: EnvironmentPaths,
     installations: tuple[DetectedInstallation, ...],
     data_dir: Path,
+    *,
+    isolation_root: Path | None = None,
 ) -> list[CleanupRule]:
-    """Build the complete allow-list of cleanup roots for the given environment."""
+    """Build the complete allow-list of cleanup roots for the given environment.
+
+    When ``isolation_root`` is set, every rule root must be inside it.
+    """
     rules: list[CleanupRule] = []
     seen_rule_roots: set[tuple[str, str]] = set()
     local = env.local_appdata
@@ -395,6 +439,8 @@ def build_rules(
         max_depth: int = 6,
         apply_deny_words: bool = True,
     ) -> None:
+        if isolation_root is not None and not is_within_boundary(root, isolation_root):
+            return
         root_key = (rule_id, os.path.normcase(os.path.abspath(str(root))))
         if root_key in seen_rule_roots:
             return
@@ -554,6 +600,8 @@ def build_installations(
     env: EnvironmentPaths,
     registry_reader: RegistryReader | None = None,
     custom_paths: Mapping[str, tuple[Path, ...] | list[Path]] | None = None,
+    *,
+    isolation_root: Path | None = None,
 ) -> tuple[DetectedInstallation, ...]:
     try:
         entries = registry_reader.read_uninstall_entries() if registry_reader is not None else None
@@ -567,6 +615,10 @@ def build_installations(
         except Exception:
             steam_roots = []
     try:
-        return detect_installations(env, entries, steam_roots=steam_roots, custom_paths=custom_paths)
+        return detect_installations(
+            env, entries, steam_roots=steam_roots, custom_paths=custom_paths, isolation_root=isolation_root
+        )
     except Exception:
-        return detect_installations(env, entries, steam_roots=steam_roots, custom_paths=custom_paths)
+        return detect_installations(
+            env, entries, steam_roots=steam_roots, custom_paths=custom_paths, isolation_root=isolation_root
+        )

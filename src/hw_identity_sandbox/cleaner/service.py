@@ -23,14 +23,32 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from .. import APP_NAME, __version__
+from ..backup_crypto import (
+    MAGIC as ENCRYPTED_MAGIC,
+    BackupCryptoError,
+    encryption_available,
+    is_encrypted,
+    protect_bytes,
+    unprotect_bytes,
+)
+from ..isolation import (
+    compute_isolation_root,
+    is_boundary_root,
+    is_under_system_temp,
+    is_within_boundary,
+)
 from ..models import parse_utc, utc_now
-from ..settings import BackupPolicy, load_settings
+from ..settings import BackupPolicy, load_settings, save_settings
 from ..store import ProfileStore, atomic_write_json
-from .detector import build_installations, build_rules, environment_paths
+from .detector import build_installations, build_rules, custom_path_error, environment_paths
 from .models import (
     ALL_GROUPS,
+    GROUP_ROBRUN,
+    GROUP_RUST,
     GROUP_SANDBOX,
     BackupRecord,
+    CleanerBackupIntegrityReport,
+    CleanerCancelled,
     CleanerError,
     CleanupCandidate,
     CleanupResult,
@@ -104,6 +122,22 @@ def _is_within(child: Path, parent: Path) -> bool:
         return os.path.commonpath([child_key, parent_key]) == parent_key
     except (ValueError, OSError):
         return False
+
+
+def _check_cancel(cancel_event: threading.Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise CleanerCancelled("Cleaner scan was cancelled. No files were changed.")
+
+
+def _sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while True:
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _safe_join(root: Path, relative: str) -> Path | None:
@@ -208,12 +242,35 @@ class CleanerService:
                 "Passing env alone does not isolate fixture scans from the real Windows registry."
             )
         self.data_dir = Path(data_dir).expanduser()
+        self.isolated = env is not None
+        self.isolation_root: Path | None = None
+        self.env: EnvironmentPaths = environment_paths(env if env is not None else os.environ)
+        if self.isolated:
+            roots = [
+                self.env.local_appdata,
+                self.env.appdata,
+                self.env.temp,
+                self.env.user_profile,
+                self.env.local_low,
+                *self.env.program_files,
+            ]
+            # Fail closed: a broad or inconsistent fixture environment raises
+            # IsolationError (a ValueError) before the store is touched.
+            self.isolation_root = compute_isolation_root(self.data_dir, roots)
+            if sandbox_service is not None:
+                sandbox_data = Path(getattr(sandbox_service, "data_dir", self.data_dir)).expanduser()
+                if not is_within_boundary(sandbox_data, self.isolation_root):
+                    raise ValueError(
+                        "The sandbox service data folder is outside the isolated fixture boundary. "
+                        "Use the same temporary root for fixture data and fixture environment paths."
+                    )
         self.sandbox_service = sandbox_service
         self.logger = logger or getattr(sandbox_service, "logger", None)
         self.store = sandbox_service.store if sandbox_service is not None else ProfileStore(self.data_dir)
-        self.env: EnvironmentPaths = environment_paths(env if env is not None else os.environ)
         self.registry_reader = registry_reader
         self.transactions_dir = self.data_dir / "cleaner" / "transactions"
+        if self.isolation_root is not None and not is_within_boundary(self.transactions_dir, self.isolation_root):
+            raise ValueError("The cleaner backup folder is outside the isolated fixture boundary.")
         self._lock = threading.RLock()
         self._last_plan: ScanResult | None = None
         self._last_result: CleanupResult | None = None
@@ -245,8 +302,103 @@ class CleanerService:
             "rust": settings.custom_rust_paths,
             "robrun": settings.custom_robrun_paths,
         }
-        installations = build_installations(self.env, self.registry_reader, custom_paths=custom_paths)
-        return installations, build_rules(self.env, installations, self.data_dir)
+        installations = build_installations(
+            self.env,
+            self.registry_reader,
+            custom_paths=custom_paths,
+            isolation_root=self.isolation_root,
+        )
+        return installations, build_rules(
+            self.env, installations, self.data_dir, isolation_root=self.isolation_root
+        )
+
+    # ------------------------------------------------------------------ settings helpers
+    def custom_paths(self) -> dict[str, tuple[Path, ...]]:
+        settings, _warnings = load_settings(self.data_dir)
+        return {"rust": settings.custom_rust_paths, "robrun": settings.custom_robrun_paths}
+
+    def add_custom_path(self, group: str, path: Path | str) -> tuple[Path, ...]:
+        """Validate and save one extra installation folder (never edited by hand)."""
+        if group not in (GROUP_RUST, GROUP_ROBRUN):
+            raise CleanerError("Custom folders are supported only for Rust and Robrun.")
+        candidate = Path(path).expanduser()
+        if self.isolation_root is not None and not is_within_boundary(candidate, self.isolation_root):
+            raise CleanerError(
+                "This folder is outside the isolated fixture boundary and was not added. "
+                "Use a folder inside the temporary fixture root."
+            )
+        problem = custom_path_error(group, candidate)
+        if problem is not None:
+            raise CleanerError(problem + " No setting was changed.")
+        settings, _warnings = load_settings(self.data_dir)
+        key = os.path.normcase(os.path.abspath(str(candidate)))
+        current = settings.custom_rust_paths if group == GROUP_RUST else settings.custom_robrun_paths
+        if any(os.path.normcase(os.path.abspath(str(item))) == key for item in current):
+            return current
+        updated_paths = (*current, candidate)
+        if group == GROUP_RUST:
+            updated = type(settings)(
+                backup_policy=settings.backup_policy,
+                custom_rust_paths=updated_paths,
+                custom_robrun_paths=settings.custom_robrun_paths,
+                encrypt_backups=settings.encrypt_backups,
+            )
+        else:
+            updated = type(settings)(
+                backup_policy=settings.backup_policy,
+                custom_rust_paths=settings.custom_rust_paths,
+                custom_robrun_paths=updated_paths,
+                encrypt_backups=settings.encrypt_backups,
+            )
+        save_settings(self.data_dir, updated)
+        self._log("info", "Added custom %s installation folder.", group)
+        return updated_paths
+
+    def remove_custom_path(self, group: str, path: Path | str) -> tuple[Path, ...]:
+        if group not in (GROUP_RUST, GROUP_ROBRUN):
+            raise CleanerError("Custom folders are supported only for Rust and Robrun.")
+        settings, _warnings = load_settings(self.data_dir)
+        current = settings.custom_rust_paths if group == GROUP_RUST else settings.custom_robrun_paths
+        key = os.path.normcase(os.path.abspath(str(Path(path).expanduser())))
+        remaining = tuple(item for item in current if os.path.normcase(os.path.abspath(str(item))) != key)
+        if len(remaining) == len(current):
+            return current
+        if group == GROUP_RUST:
+            updated = type(settings)(
+                backup_policy=settings.backup_policy,
+                custom_rust_paths=remaining,
+                custom_robrun_paths=settings.custom_robrun_paths,
+                encrypt_backups=settings.encrypt_backups,
+            )
+        else:
+            updated = type(settings)(
+                backup_policy=settings.backup_policy,
+                custom_rust_paths=settings.custom_rust_paths,
+                custom_robrun_paths=remaining,
+                encrypt_backups=settings.encrypt_backups,
+            )
+        save_settings(self.data_dir, updated)
+        self._log("info", "Removed custom %s installation folder.", group)
+        return remaining
+
+    def update_backup_encryption(self, enabled: bool) -> None:
+        """Save the optional backup-encryption setting for future cleaner backups."""
+        if not isinstance(enabled, bool):
+            raise CleanerError("Backup encryption must be on or off.")
+        if enabled and not encryption_available():
+            raise CleanerError(
+                "Backup encryption needs Windows DPAPI and is not available on this system. "
+                "Backups stay unencrypted."
+            )
+        settings, _warnings = load_settings(self.data_dir)
+        updated = type(settings)(
+            backup_policy=settings.backup_policy,
+            custom_rust_paths=settings.custom_rust_paths,
+            custom_robrun_paths=settings.custom_robrun_paths,
+            encrypt_backups=enabled,
+        )
+        save_settings(self.data_dir, updated)
+        self._log("info", "Cleaner backup encryption set to %s.", "on" if enabled else "off")
 
     def _backup_policy(self) -> BackupPolicy:
         settings, _warnings = load_settings(self.data_dir)
@@ -298,9 +450,10 @@ class CleanerService:
         return int(self.store.clear_temporary())
 
     # ------------------------------------------------------------------ scanning
-    def scan(self) -> ScanResult:
-        """Scan only the allow-listed cleanup roots. Safe and read-only."""
+    def scan(self, *, cancel_event: threading.Event | None = None) -> ScanResult:
+        """Scan only the allow-listed cleanup roots. Safe, read-only and cancellable."""
         with self._lock:
+            _check_cancel(cancel_event)
             started_at = utc_now()
             started = time.perf_counter()
             warnings: list[str] = []
@@ -321,10 +474,14 @@ class CleanerService:
             truncated = False
             now = time.time()
             for rule in rules:
+                _check_cancel(cancel_event)
                 rules_scanned += 1
+                if self.isolation_root is not None and not is_within_boundary(rule.root, self.isolation_root):
+                    warnings.append(f"Skipped a cleanup location outside the isolated fixture boundary: {rule.root}")
+                    continue
                 if not self._safe_root_exists(rule.root):
                     continue
-                rule_entries, rule_truncated, rule_warnings = self._scan_rule(rule, now)
+                rule_entries, rule_truncated, rule_warnings = self._scan_rule(rule, now, cancel_event)
                 warnings.extend(rule_warnings)
                 truncated = truncated or rule_truncated
                 if not rule_entries:
@@ -346,6 +503,7 @@ class CleanerService:
                         kind="files",
                     )
                 )
+            _check_cancel(cancel_event)
             session_candidate = self._sandbox_session_candidate()
             if session_candidate is not None:
                 candidates.append(session_candidate)
@@ -380,7 +538,9 @@ class CleanerService:
         except OSError:
             return False
 
-    def _scan_rule(self, rule: CleanupRule, now: float) -> tuple[list[tuple[str, int]], bool, list[str]]:
+    def _scan_rule(
+        self, rule: CleanupRule, now: float, cancel_event: threading.Event | None = None
+    ) -> tuple[list[tuple[str, int]], bool, list[str]]:
         root = rule.root
         entries_found: list[tuple[str, int]] = []
         warnings: list[str] = []
@@ -388,6 +548,7 @@ class CleanerService:
         warned = 0
         stack: list[tuple[Path, int]] = [(root, 0)]
         while stack:
+            _check_cancel(cancel_event)
             folder, depth = stack.pop()
             try:
                 iterator = os.scandir(folder)
@@ -398,6 +559,7 @@ class CleanerService:
                 continue
             with iterator:
                 for entry in iterator:
+                    _check_cancel(cancel_event)
                     try:
                         if entry.is_symlink() or (hasattr(entry, "is_junction") and entry.is_junction()):
                             continue
@@ -440,6 +602,7 @@ class CleanerService:
         groups: tuple[str, ...] | list[str] | set[str],
         *,
         progress: Callable[[str, int, int], None] | None = None,
+        confirm_real_host: bool = False,
     ) -> CleanupResult:
         """Clean selected groups from a preview plan. All file removals are backed up."""
         with self._lock:
@@ -448,6 +611,25 @@ class CleanerService:
             wanted = tuple(group for group in ALL_GROUPS if group in set(groups))
             if not wanted:
                 raise CleanerError("Select at least one cleaning option.")
+            if not self.isolated and not confirm_real_host:
+                raise CleanerError(
+                    "Cleaning real installations needs your explicit confirmation. "
+                    "Review the preview, then confirm the cleanup in the confirmation dialog."
+                )
+            if not self.isolated and is_under_system_temp(self.transactions_dir):
+                raise CleanerError(
+                    "The cleaner backup folder is inside a temporary directory. "
+                    "Temporary cleanup could delete the backups. "
+                    "Use a permanent data folder before cleaning real installations."
+                )
+            settings, settings_warnings = load_settings(self.data_dir)
+            self._settings_warnings = list(settings_warnings)
+            encrypt_backups = bool(settings.encrypt_backups)
+            if encrypt_backups and not encryption_available():
+                raise CleanerError(
+                    "Backup encryption is enabled in settings, but Windows DPAPI is not available. "
+                    "Turn off backup encryption in Backups, or run on Windows, before cleaning."
+                )
             started_at = utc_now()
             started = time.perf_counter()
             errors: list[str] = []
@@ -541,9 +723,13 @@ class CleanerService:
                     "created_at": utc_now(),
                     "state": "in_progress",
                     "groups": list(wanted),
+                    "isolation_root": str(self.isolation_root) if self.isolation_root else None,
+                    "encryption": "dpapi" if encrypt_backups else "none",
+                    "checksum_algorithm": "sha256",
                     "items": items,
                     "moved_files": 0,
                     "removed_bytes": 0,
+                    "stored_bytes": 0,
                 }
                 try:
                     (txn / "files").mkdir(parents=True, exist_ok=True)
@@ -552,6 +738,8 @@ class CleanerService:
                     shutil.rmtree(txn, ignore_errors=True)
                     raise CleanerError(f"Could not create the backup transaction: {exc}") from exc
 
+                stored_items: list[dict] = []
+                stored_bytes = 0
                 try:
                     for index, item in enumerate(items):
                         if progress is not None:
@@ -575,14 +763,14 @@ class CleanerService:
                             continue
                         temp_path = destination.with_name(destination.name + ".part")
                         try:
-                            try:
-                                # Same-volume move is atomic and fast.
-                                os.replace(source, destination)
-                            except OSError as move_error:
-                                if getattr(move_error, "winerror", None) != 17 and move_error.errno != errno.EXDEV:
-                                    raise
-                                # Different drive: copy to the backup, then remove the source.
-                                shutil.copy2(source, temp_path)
+                            if encrypt_backups:
+                                data = source.read_bytes()
+                                digest = hashlib.sha256(data).hexdigest()
+                                protected = protect_bytes(data)
+                                with open(temp_path, "wb") as handle:
+                                    handle.write(protected)
+                                    handle.flush()
+                                    os.fsync(handle.fileno())
                                 os.replace(temp_path, destination)
                                 try:
                                     source.unlink()
@@ -592,18 +780,52 @@ class CleanerService:
                                     except OSError:
                                         pass
                                     raise
+                                item["size"] = len(data)
+                                item["sha256"] = digest
+                                item["encrypted"] = True
+                                item["backup_size"] = len(protected)
+                                actual_size = len(data)
+                                backup_size = len(protected)
+                            else:
+                                digest = _sha256_file(source)
+                                try:
+                                    # Same-volume move is atomic and fast.
+                                    os.replace(source, destination)
+                                except OSError as move_error:
+                                    if getattr(move_error, "winerror", None) != 17 and move_error.errno != errno.EXDEV:
+                                        raise
+                                    # Different drive: copy to the backup, then remove the source.
+                                    shutil.copy2(source, temp_path)
+                                    os.replace(temp_path, destination)
+                                    try:
+                                        source.unlink()
+                                    except OSError:
+                                        try:
+                                            destination.unlink()
+                                        except OSError:
+                                            pass
+                                        raise
+                                item["sha256"] = digest
+                                item["encrypted"] = False
+                                item["backup_size"] = destination.stat().st_size
+                                actual_size = int(item["size"])
+                                backup_size = item["backup_size"]
                             removed_files += 1
-                            removed_bytes += int(item["size"])
-                        except OSError as exc:
+                            removed_bytes += actual_size
+                            stored_bytes += backup_size
+                            stored_items.append(item)
+                        except (OSError, BackupCryptoError) as exc:
                             try:
                                 temp_path.unlink()
                             except OSError:
                                 pass
-                            reason = exc.strerror or str(exc)
+                            reason = getattr(exc, "strerror", None) or str(exc)
                             errors.append(f"Could not clean '{source.name}': {reason}")
                     manifest["state"] = "completed"
-                    manifest["moved_files"] = removed_files
+                    manifest["items"] = stored_items
+                    manifest["moved_files"] = len(stored_items)
                     manifest["removed_bytes"] = removed_bytes
+                    manifest["stored_bytes"] = stored_bytes
                     manifest["completed_at"] = utc_now()
                     atomic_write_json(manifest_path, manifest)
                     if removed_files > 0:
@@ -692,14 +914,29 @@ class CleanerService:
                 return None
             try:
                 size = max(0, int(item.get("size", 0) or 0))
+                backup_size = max(0, int(item.get("backup_size", 0) or 0))
             except (TypeError, ValueError):
                 return None
+            raw_sha = item.get("sha256")
+            sha256: str | None = None
+            if isinstance(raw_sha, str) and len(raw_sha) == 64:
+                try:
+                    int(raw_sha, 16)
+                except ValueError:
+                    sha256 = None
+                else:
+                    sha256 = raw_sha.lower()
+            raw_encrypted = item.get("encrypted", False)
+            encrypted = raw_encrypted if isinstance(raw_encrypted, bool) else False
             cleaned.append(
                 {
                     "root": root,
                     "relative": relative,
                     "backup": backup,
                     "size": size,
+                    "backup_size": backup_size,
+                    "sha256": sha256,
+                    "encrypted": encrypted,
                     "group": str(item.get("group", "")),
                     "rule_id": str(item.get("rule_id", "")),
                     "title": str(item.get("title", "")),
@@ -707,6 +944,31 @@ class CleanerService:
             )
         data["items"] = cleaned
         return data
+
+    def _backup_outside_boundary(self, manifest: dict) -> bool:
+        """Fail-closed ownership check for a transaction manifest."""
+        recorded = manifest.get("isolation_root")
+        if self.isolation_root is None:
+            # A real-mode cleaner never adopts a backup created by a fixture run.
+            return recorded is not None
+        if not isinstance(recorded, str) or not recorded:
+            # Legacy backup without an ownership field: all roots must still be
+            # inside the current fixture boundary (never a real installation).
+            pass
+        elif not is_boundary_root(recorded, self.isolation_root):
+            return True
+        items = manifest.get("items", [])
+        if not isinstance(items, list):
+            return True
+        for item in items:
+            if not isinstance(item, dict):
+                return True
+            root = item.get("root")
+            if not isinstance(root, str) or not (
+                is_boundary_root(root, self.isolation_root) or is_within_boundary(root, self.isolation_root)
+            ):
+                return True
+        return False
 
     def _restore_items(
         self,
@@ -737,9 +999,61 @@ class CleanerService:
             if not stat.S_ISREG(backup_stat.st_mode):
                 continue
             expected_size = int(item.get("size", 0) or 0)
-            if expected_size > 0 and backup_stat.st_size != expected_size:
-                errors.append(f"Backup file size mismatch for '{item['relative']}'; it was not restored.")
+            expected_sha = item.get("sha256")
+            if not isinstance(expected_sha, str) or len(expected_sha) != 64:
+                expected_sha = None
+            marked_encrypted = bool(item.get("encrypted", False))
+            try:
+                with open(backup, "rb") as handle:
+                    head = handle.read(len(ENCRYPTED_MAGIC))
+            except OSError as exc:
+                errors.append(f"Could not read backup file for '{item['relative']}': {exc.strerror or exc}")
                 continue
+            encrypted = is_encrypted(head)
+            if marked_encrypted and not encrypted:
+                errors.append(
+                    f"Backup file for '{item['relative']}' is marked encrypted but is not an encrypted backup. "
+                    "It was not restored and the backup was kept."
+                )
+                continue
+            plaintext: bytes | None = None
+            if encrypted:
+                try:
+                    plaintext = unprotect_bytes(backup.read_bytes())
+                except (BackupCryptoError, OSError) as exc:
+                    errors.append(
+                        f"Could not decrypt backup file for '{item['relative']}': {exc} "
+                        "The backup was kept."
+                    )
+                    continue
+                if len(plaintext) != expected_size:
+                    errors.append(f"Backup file size mismatch for '{item['relative']}'; it was not restored.")
+                    continue
+                if expected_sha is not None and hashlib.sha256(plaintext).hexdigest().lower() != expected_sha.lower():
+                    errors.append(
+                        f"SHA-256 integrity check failed for '{item['relative']}'; it was not restored. "
+                        "The damaged backup was kept for inspection."
+                    )
+                    continue
+            else:
+                if backup_stat.st_size != expected_size:
+                    errors.append(f"Backup file size mismatch for '{item['relative']}'; it was not restored.")
+                    continue
+                if expected_sha is not None:
+                    try:
+                        actual_sha = _sha256_file(backup)
+                    except OSError as exc:
+                        errors.append(
+                            f"Could not verify backup file for '{item['relative']}': {exc.strerror or exc}. "
+                            "It was not restored and the backup was kept."
+                        )
+                        continue
+                    if actual_sha.lower() != expected_sha.lower():
+                        errors.append(
+                            f"SHA-256 integrity check failed for '{item['relative']}'; it was not restored. "
+                            "The damaged backup was kept for inspection."
+                        )
+                        continue
             if not _parent_dirs_safe(root, source, link_cache):
                 errors.append(f"Skipped restore through a linked folder: {source}")
                 continue
@@ -752,16 +1066,34 @@ class CleanerService:
                 if parent_key not in ensured_dirs:
                     source.parent.mkdir(parents=True, exist_ok=True)
                     ensured_dirs.add(parent_key)
-                size = backup_stat.st_size
-                try:
-                    # Same-volume move is atomic and removes the backup copy.
-                    os.replace(backup, source)
-                except OSError as move_error:
-                    if getattr(move_error, "winerror", None) != 17 and move_error.errno != errno.EXDEV:
-                        raise
-                    shutil.copy2(backup, temp_path)
+                if encrypted:
+                    assert plaintext is not None
+                    with open(temp_path, "wb") as handle:
+                        handle.write(plaintext)
+                        handle.flush()
+                        os.fsync(handle.fileno())
                     os.replace(temp_path, source)
-                    backup.unlink()
+                    try:
+                        backup.unlink()
+                    except OSError as exc:
+                        self._log(
+                            "warning",
+                            "Restored '%s' but could not remove its encrypted backup copy: %s",
+                            item["relative"],
+                            exc,
+                        )
+                    size = len(plaintext)
+                else:
+                    size = backup_stat.st_size
+                    try:
+                        # Same-volume move is atomic and removes the backup copy.
+                        os.replace(backup, source)
+                    except OSError as move_error:
+                        if getattr(move_error, "winerror", None) != 17 and move_error.errno != errno.EXDEV:
+                            raise
+                        shutil.copy2(backup, temp_path)
+                        os.replace(temp_path, source)
+                        backup.unlink()
                 restored += 1
                 restored_bytes += size
             except OSError as exc:
@@ -793,6 +1125,11 @@ class CleanerService:
             manifest = self._load_manifest(txn)
             if manifest is None:
                 warnings.append(f"Cleaner transaction '{txn.name}' has an unreadable manifest. It was not changed.")
+                continue
+            if self._backup_outside_boundary(manifest):
+                warnings.append(
+                    f"Cleaner transaction '{txn.name}' belongs to another environment or contains paths outside the allowed boundary. It was not changed."
+                )
                 continue
             if manifest.get("state") == "needs_attention":
                 warnings.append(
@@ -852,7 +1189,19 @@ class CleanerService:
                     continue
                 if int(manifest.get("moved_files", 0) or 0) <= 0:
                     continue
+                if self._backup_outside_boundary(manifest):
+                    continue
                 groups = manifest.get("groups", [])
+                items = manifest.get("items", [])
+                locations: list[str] = []
+                for item in items:
+                    root = str(item.get("root", ""))
+                    if root and root not in locations:
+                        locations.append(root)
+                all_checksummed = bool(items) and all(bool(item.get("sha256")) for item in items)
+                encrypted = bool(manifest.get("encryption") == "dpapi") or any(
+                    bool(item.get("encrypted")) for item in items
+                )
                 records.append(
                     BackupRecord(
                         backup_id=str(manifest.get("transaction_id", txn.name)),
@@ -862,6 +1211,10 @@ class CleanerService:
                         size_bytes=int(manifest.get("removed_bytes", 0) or 0),
                         state=str(manifest.get("state", "completed")),
                         path=txn,
+                        stored_bytes=int(manifest.get("stored_bytes", 0) or 0),
+                        verified=all_checksummed,
+                        encrypted=encrypted,
+                        locations=tuple(locations),
                     )
                 )
             records.sort(key=lambda item: (item.created_at, item.backup_id), reverse=True)
@@ -889,9 +1242,14 @@ class CleanerService:
                 manifest = self._load_manifest(txn)
                 if manifest is None:
                     continue
+                if self._backup_outside_boundary(manifest):
+                    continue
                 state = manifest.get("state")
                 if state == "restored":
-                    shutil.rmtree(txn, ignore_errors=True)
+                    try:
+                        shutil.rmtree(txn)
+                    except OSError as exc:
+                        self._log("warning", "Could not remove restored cleaner backup %s: %s", txn.name, exc)
                     continue
                 if state != "completed":
                     continue
@@ -948,6 +1306,11 @@ class CleanerService:
             manifest = self._load_manifest(txn)
             if manifest is None or manifest.get("state") != "completed":
                 raise CleanerError("The selected cleaner backup is incomplete or unreadable.")
+            if self._backup_outside_boundary(manifest):
+                raise CleanerError(
+                    "This backup belongs to another isolated environment or contains paths outside the allowed fixture boundary. "
+                    "It was not restored and was not changed."
+                )
             approved = self._approved_roots(self._current_rules()[1])
             items = manifest["items"]
             restored, restored_bytes, conflicts, errors = self._restore_items(txn, items, approved)
@@ -960,10 +1323,16 @@ class CleanerService:
                 manifest["items"] = remaining
                 manifest["moved_files"] = len(remaining)
                 manifest["removed_bytes"] = sum(int(item.get("size", 0) or 0) for item in remaining)
+                manifest["stored_bytes"] = sum(
+                    _safe_join(txn, item["backup"]).stat().st_size
+                    for item in remaining
+                    if _safe_join(txn, item["backup"]) is not None and _safe_join(txn, item["backup"]).is_file()
+                )
             else:
                 manifest["state"] = "restored"
                 manifest["moved_files"] = 0
                 manifest["removed_bytes"] = 0
+                manifest["stored_bytes"] = 0
                 manifest["restored_at"] = utc_now()
             try:
                 atomic_write_json(txn / "manifest.json", manifest)
@@ -987,9 +1356,14 @@ class CleanerService:
                     "The backup was kept."
                 )
             elif errors:
-                message = f"No files were restored. {len(errors)} error(s) occurred. The backup was kept."
+                message = (
+                    f"No files were restored. {len(errors)} error(s) occurred. The backup was kept. "
+                    "Check Diagnostics for details, then try again or choose another backup."
+                )
             else:
                 message = "The backup contained no remaining files."
+            if remaining and not conflicts and not errors:
+                message += f" {len(remaining)} file(s) remain in the backup."
             result = RestoreResult(
                 backup_id=selected.backup_id,
                 restored_files=restored,
@@ -1007,6 +1381,124 @@ class CleanerService:
                     self._log("info", "Removed %d expired cleaner backup(s) after restore.", pruned)
             return result
 
+    def verify_backups(self) -> CleanerBackupIntegrityReport:
+        """Check every completed cleaner backup and its SHA-256 checksums (read-only)."""
+        with self._lock:
+            verified = 0
+            legacy = 0
+            failed = 0
+            total_files = 0
+            total_bytes = 0
+            issues: list[str] = []
+            if not self.transactions_dir.is_dir():
+                return CleanerBackupIntegrityReport(0, 0, 0, 0, 0, ())
+            try:
+                entries = sorted(self.transactions_dir.iterdir())
+            except OSError as exc:
+                raise CleanerError(f"Could not list cleaner backups: {exc}") from exc
+            for txn in entries:
+                if not txn.is_dir() or _is_link(txn):
+                    continue
+                manifest = self._load_manifest(txn)
+                if manifest is None or manifest.get("state") != "completed":
+                    continue
+                if int(manifest.get("moved_files", 0) or 0) <= 0:
+                    continue
+                backup_id = str(manifest.get("transaction_id", txn.name))
+                if self._backup_outside_boundary(manifest):
+                    failed += 1
+                    issues.append(f"Backup '{backup_id}' belongs to another environment or is outside the fixture boundary.")
+                    continue
+                items = manifest.get("items", [])
+                total_files += len(items)
+                total_bytes += int(manifest.get("removed_bytes", 0) or 0)
+                any_sha = False
+                all_sha = True
+                problem: str | None = None
+                for item in items:
+                    backup = _safe_join(txn, item["backup"])
+                    if backup is None or not backup.is_file() or _is_link(backup):
+                        problem = f"Backup '{backup_id}' is missing file '{item.get('relative', '?')}'."
+                        break
+                    try:
+                        backup_stat = backup.stat()
+                        with open(backup, "rb") as handle:
+                            head = handle.read(len(ENCRYPTED_MAGIC))
+                        encrypted = is_encrypted(head)
+                        if bool(item.get("encrypted")) and not encrypted:
+                            problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' is marked encrypted but is not encrypted."
+                            break
+                        expected_size = int(item.get("size", 0) or 0)
+                        expected_sha = item.get("sha256")
+                        if not isinstance(expected_sha, str) or len(expected_sha) != 64:
+                            expected_sha = None
+                        if expected_sha is None:
+                            all_sha = False
+                        else:
+                            any_sha = True
+                        if encrypted:
+                            try:
+                                plaintext = unprotect_bytes(backup.read_bytes())
+                            except (BackupCryptoError, OSError) as exc:
+                                problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' cannot be decrypted: {exc}"
+                                break
+                            if len(plaintext) != expected_size:
+                                problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' has the wrong size."
+                                break
+                            if expected_sha is not None and hashlib.sha256(plaintext).hexdigest().lower() != expected_sha.lower():
+                                problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' failed its SHA-256 check."
+                                break
+                        else:
+                            if backup_stat.st_size != expected_size:
+                                problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' has the wrong size."
+                                break
+                            if expected_sha is not None and _sha256_file(backup).lower() != expected_sha.lower():
+                                problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' failed its SHA-256 check."
+                                break
+                    except OSError as exc:
+                        problem = f"Could not read backup '{backup_id}': {exc.strerror or exc}"
+                        break
+                if problem is not None:
+                    failed += 1
+                    issues.append(problem)
+                elif any_sha and all_sha:
+                    verified += 1
+                else:
+                    legacy += 1
+            return CleanerBackupIntegrityReport(
+                verified=verified,
+                legacy=legacy,
+                failed=failed,
+                total_files=total_files,
+                total_bytes=total_bytes,
+                issues=tuple(issues),
+            )
+
+    def delete_backup(self, backup_id: str) -> bool:
+        """Permanently delete one completed cleaner backup. Returns False when missing."""
+        with self._lock:
+            if not isinstance(backup_id, str) or not backup_id or "/" in backup_id or "\\" in backup_id or ".." in backup_id:
+                raise CleanerError("The selected cleaner backup ID is not valid.")
+            txn = self.transactions_dir / backup_id
+            if not txn.is_dir() or _is_link(txn):
+                return False
+            manifest = self._load_manifest(txn)
+            if manifest is None:
+                raise CleanerError("The selected cleaner backup has an unreadable manifest. It was not deleted.")
+            if self._backup_outside_boundary(manifest):
+                raise CleanerError(
+                    "This backup belongs to another isolated environment or contains paths outside the allowed fixture boundary. "
+                    "It was not deleted."
+                )
+            if manifest.get("state") != "completed":
+                raise CleanerError("Only completed cleaner backups can be deleted. This backup was not deleted.")
+            try:
+                shutil.rmtree(txn)
+            except OSError as exc:
+                raise CleanerError(f"Could not delete the cleaner backup: {exc}") from exc
+            self._log("info", "Deleted cleaner backup %s.", backup_id)
+            return True
+
     # ------------------------------------------------------------------ reports
     def diagnostics_report(self) -> str:
         """Return a plain-text cleaner report for the Diagnostics page."""
@@ -1022,6 +1514,8 @@ class CleanerService:
                 f"Game Cleaner ({APP_NAME} {__version__})",
                 f"Data directory: {self.data_dir}",
                 f"Backup folder: {self.transactions_dir}",
+                f"Backup encryption: {'on (Windows DPAPI)' if settings.encrypt_backups else 'off'}; checksum: SHA-256",
+                f"Fixture isolation: {'boundary ' + str(self.isolation_root) if self.isolation_root else 'off (real host mode)'}",
                 "Backup policy: "
                 f"age {limit(policy.max_age_days, ' day(s)')}, "
                 f"count {limit(policy.max_backups, '')}, "
@@ -1069,13 +1563,16 @@ class CleanerService:
                     lines.append(f"Cleanup error: {error}")
             if restore is not None:
                 lines.append(f"Last restore: {restore.message} Remaining files: {restore.remaining_files}.")
-            lines.append(f"Available backups: {len(backups)}")
+            total_stored = sum(backup.stored_bytes or backup.size_bytes for backup in backups)
+            lines.append(f"Available backups: {len(backups)}; stored: {format_bytes(total_stored)}")
             for backup in backups[:10]:
+                integrity = "SHA-256" if backup.verified else "legacy size-only"
                 lines.append(
                     f"  {backup.backup_id}  {backup.created_at}  {backup.file_count} file(s)  "
-                    f"{format_bytes(backup.size_bytes)}  groups={','.join(backup.groups)}"
+                    f"{format_bytes(backup.size_bytes)}  groups={','.join(backup.groups)}  "
+                    f"integrity={integrity}  encrypted={'yes' if backup.encrypted else 'no'}"
                 )
             return "\n".join(lines) + "\n"
 
 
-__all__ = ["CleanerService", "MAX_FILES_PER_RULE"]
+__all__ = ["CleanerCancelled", "CleanerService", "MAX_FILES_PER_RULE"]

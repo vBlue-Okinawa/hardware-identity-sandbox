@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .backup_crypto import BackupCryptoError, encryption_available, is_encrypted, protect_bytes, unprotect_bytes
 from .errors import ProfileFormatError, StorageError
 from .models import (
     SCHEMA_VERSION,
@@ -101,6 +102,34 @@ def atomic_write_text(path: Path, text: str) -> None:
                 pass
 
 
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Write bytes to a file atomically (same directory, then os.replace)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_name: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=str(path.parent),
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temp_name = handle.name
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, path)
+        temp_name = None
+    except OSError as exc:
+        raise StorageError(f"Could not write '{path.name}': {exc}") from exc
+    finally:
+        if temp_name is not None:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+
+
 def atomic_write_json(path: Path, data: Any) -> None:
     """Write JSON with stable formatting and an atomic replace."""
     try:
@@ -163,6 +192,7 @@ class SessionOpenResult:
     session: SessionState
     discarded: int
     warnings: tuple[str, ...] = ()
+    previous_started_at: str | None = None
 
 
 class InstanceLock:
@@ -305,9 +335,15 @@ class ProfileStore:
         """Start a new environment session and expire all previous temporary profiles."""
         previous = self._load_session(quarantine=True)
         discarded = len(previous.temporary_profiles) if previous is not None else 0
+        previous_started_at = previous.started_at if previous is not None else None
         session = SessionState(session_id=str(uuid.uuid4()), started_at=utc_now())
         self._write_session(session)
-        return SessionOpenResult(session=session, discarded=discarded, warnings=tuple(self.take_warnings()))
+        return SessionOpenResult(
+            session=session,
+            discarded=discarded,
+            warnings=tuple(self.take_warnings()),
+            previous_started_at=previous_started_at,
+        )
 
     def close_session(self) -> int:
         """Expire all temporary profiles and remove the session marker.
@@ -464,7 +500,19 @@ class ProfileStore:
             "profile_sha256": _profile_checksum(profile_data),
             "profile": profile_data,
         }
-        atomic_write_json(backup_path, payload)
+        if self.settings.encrypt_backups:
+            if not encryption_available():
+                raise StorageError(
+                    "Backup encryption is enabled in settings, but Windows DPAPI is not available. "
+                    "Turn off backup encryption in Backups before saving changes."
+                )
+            try:
+                encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                atomic_write_bytes(backup_path, protect_bytes(encoded))
+            except BackupCryptoError as exc:
+                raise StorageError(f"Could not encrypt the saved-profile backup: {exc}") from exc
+        else:
+            atomic_write_json(backup_path, payload)
         try:
             size_bytes = backup_path.stat().st_size
         except OSError:
@@ -484,8 +532,19 @@ class ProfileStore:
 
     def _parse_profile_backup(self, path: Path) -> tuple[ProfileBackupRecord, HardwareProfile]:
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raw = path.read_bytes()
+        except OSError as exc:
+            raise ProfileFormatError(f"Profile backup '{path.name}' is unreadable: {exc}") from exc
+        if is_encrypted(raw):
+            try:
+                raw = unprotect_bytes(raw)
+            except BackupCryptoError as exc:
+                raise ProfileFormatError(
+                    f"Profile backup '{path.name}' cannot be decrypted: {exc}"
+                ) from exc
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise ProfileFormatError(f"Profile backup '{path.name}' is unreadable: {exc}") from exc
         if not isinstance(data, dict) or data.get("schema_version") != _PROFILE_BACKUP_SCHEMA:
             raise ProfileFormatError(f"Profile backup '{path.name}' has an unsupported format.")
@@ -651,6 +710,19 @@ class ProfileStore:
         save_settings(self.data_dir, updated)
         self.settings = updated
         self.backup_policy = policy
+
+    def update_backup_encryption(self, enabled: bool) -> None:
+        """Persist the optional Windows DPAPI backup-encryption setting."""
+        if not isinstance(enabled, bool):
+            raise TypeError("enabled must be a bool")
+        if enabled and not encryption_available():
+            raise StorageError(
+                "Backup encryption needs Windows DPAPI and is not available on this system. "
+                "Backups stay unencrypted."
+            )
+        updated = replace(self.settings, encrypt_backups=enabled)
+        save_settings(self.data_dir, updated)
+        self.settings = updated
 
     def restore_profile_backup(self, backup_id: str | None = None) -> HardwareProfile:
         """Restore the newest saved-profile backup, or a selected one.

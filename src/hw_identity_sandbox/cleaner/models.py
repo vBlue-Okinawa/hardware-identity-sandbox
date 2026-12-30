@@ -32,6 +32,10 @@ class CleanerError(SandboxError):
     """A cleaner action could not be completed safely."""
 
 
+class CleanerCancelled(CleanerError):
+    """A safe, read-only cleaner scan was cancelled before changing anything."""
+
+
 @dataclass(frozen=True)
 class EnvironmentPaths:
     """Environment roots used for detection and cleanup. All are optional."""
@@ -142,6 +146,26 @@ class BackupRecord:
     size_bytes: int
     state: str = "completed"
     path: Path = field(default_factory=Path)
+    stored_bytes: int = 0
+    verified: bool = False
+    encrypted: bool = False
+    locations: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CleanerBackupIntegrityReport:
+    """Result of checking cleaner backup files and SHA-256 checksums."""
+
+    verified: int
+    legacy: int
+    failed: int
+    total_files: int
+    total_bytes: int
+    issues: tuple[str, ...] = ()
+
+    @property
+    def total(self) -> int:
+        return self.verified + self.legacy + self.failed
 
 
 @dataclass(frozen=True)

@@ -193,8 +193,9 @@ class SandboxService:
             self.startup_discarded = result.discarded
             self.startup_notes = list(result.warnings)
             if result.discarded:
+                started = f" (previous session started {result.previous_started_at})" if result.previous_started_at else ""
                 self.startup_notes.append(
-                    f"{result.discarded} temporary profile(s) from a previous run expired at startup."
+                    f"{result.discarded} temporary profile(s) from a previous run expired at startup{started}."
                 )
             self.logger.info(
                 "%s %s started. Test environment active (session %s).",
@@ -500,6 +501,21 @@ class SandboxService:
     def backup_policy(self) -> BackupPolicy:
         return self.store.backup_policy
 
+    @property
+    def backup_encryption_enabled(self) -> bool:
+        return bool(self.store.settings.encrypt_backups)
+
+    def update_backup_encryption(self, enabled: bool) -> None:
+        """Save the optional Windows DPAPI backup-encryption setting."""
+        with self._lock:
+            self._require_started()
+            try:
+                self.store.update_backup_encryption(bool(enabled))
+            except SandboxError:
+                self._drain_store_warnings()
+                raise
+            self.logger.info("Backup encryption set to %s for new backups.", "on" if enabled else "off")
+
     def update_backup_policy(
         self,
         *,
@@ -744,6 +760,7 @@ class SandboxService:
                     f"age {limit_text(policy.max_age_days, ' day(s)')}, "
                     f"count {limit_text(policy.max_backups, '')}, "
                     f"size {limit_text(policy.max_total_mb, ' MB')}",
+                    f"Profile backup encryption: {'on (Windows DPAPI)' if self.store.settings.encrypt_backups else 'off'}",
                     f"Profile backup storage: {format_bytes(integrity.total_bytes)} "
                     f"({integrity.verified} verified, {integrity.legacy} legacy, {integrity.failed} failed)",
                     f"Startup session recovery: {self.startup_discarded} temporary profile(s) expired"
