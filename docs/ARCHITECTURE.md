@@ -1,0 +1,395 @@
+# Architecture
+
+Version 1.2.0, 2026-12-29. This document describes the current design, not a future plan. Read it before changing data models, session behaviour or export output.
+
+## 1. Goals and non-goals
+
+Goals:
+
+- Show real hardware identifiers on Windows in read-only mode.
+- Generate random simulated hardware profiles that are clearly separated from physical data.
+- Keep temporary profiles inside a test environment session; they expire when the session ends.
+- Save durable profiles, edit their name and vTPM plan, export bundles, reset the workspace.
+- Check compatibility of the host and the selected profile.
+- Describe a virtual TPM plan through Hyper-V and export a reviewed, user-run provisioning script.
+- Be testable without changing the host: mock providers, temporary data folders, read-only registry/CIM access.
+- Produce a standalone Windows GUI executable.
+
+Non-goals / prohibited changes:
+
+- No writes to firmware, SMBIOS, ACPI, SPI, disk firmware, boot configuration or physical TPM.
+- No drivers, filter drivers, WMI provider replacement, kernel patching or DLL injection.
+- No host-wide identifier spoofing. Other programs cannot read simulated values from this app.
+- No bypass of security controls, licensing, activation, anti-cheat or monitoring software.
+- No automatic execution of network, VM or certificate changes. An exported script runs only when the user starts it.
+- No telemetry, network calls or third-party runtime services.
+
+## 2. Technology choice
+
+- **Language**: Python 3.12+ (3.12 used for the release build; junction checks use `os.path.isjunction` / `DirEntry.is_junction`). Standard library only at runtime.
+- **GUI**: Tkinter / ttk. It ships with python.org Windows builds, has no extra runtime dependency, and is supported by PyInstaller's one-file build.
+- **System reads**: Windows PowerShell 5.1 with `Get-CimInstance`, `Get-Service`, `Get-ItemProperty` and .NET principal checks. Scripts are passed with `-EncodedCommand` and print one compressed JSON object.
+- **Storage**: UTF-8 JSON files with atomic replace.
+- **Packaging**: PyInstaller 6.22.3, one file, windowed, with a Windows version resource.
+
+Why not .NET/WPF or WinUI? The development machine had .NET runtimes but no .NET SDK, while Python 3.12 and Tk were present. A pure-standard-library Tkinter app keeps the build small and avoids adding a runtime framework. Why not a Rust/C++ native UI? No Rust, C++ or MSBuild toolchain was present. These are trade-offs, not permanent restrictions.
+
+## 3. Module map
+
+| File | Responsibility | Notes |
+|---|---|---|
+| `src/hw_identity_sandbox/__init__.py` | App name, slug, version | `APP_NAME`, `APP_SLUG`, `__version__`. |
+| `errors.py` | Expected user-facing exception types | `SandboxError` base; `ProfileFormatError`, `StorageError`, `EnvironmentStateError`, `ValidationError`, `ProviderError`, `ExportError`. |
+| `models.py` | Profile, TPM config, lifetime enum, validation | Immutable dataclasses. All validation rules live here. |
+| `generator.py` | Random profile creation | Rejects physical collisions and internal duplicates. Injectable RNG for tests. |
+| `powershell.py` | Read-only PowerShell bridge | `CommandRunner` protocol; `SubprocessRunner`; `run_powershell_json`. |
+| `inventory.py` | Physical hardware data | `INVENTORY_SCRIPT`, `normalize_inventory_payload`, `WindowsInventoryProvider`, `MockInventoryProvider`, `PhysicalSnapshot`, `PhysicalRow`. |
+| `capabilities.py` | Host compatibility facts | `CAPABILITY_SCRIPT`, `HostCapabilities`, `WindowsCapabilityProvider`, `MockCapabilityProvider`. |
+| `compatibility.py` | Check report | `CheckResult`, `build_compatibility_report`, `summarize_checks`, `overall_status`. |
+| `provisioning.py` | Export bundle contents | Manifest, PowerShell template, README; `export_bundle` writes files only. |
+| `store.py` | Persistence, backups and lock | `ProfileStore`, `ProfileBackupRecord`, `SessionState`, `InstanceLock`, atomic write helpers. |
+| `diagnostics.py` | Logging | Per-service logger, rotating file handler, memory handler, close helper. |
+| `service.py` | Application state machine | `SandboxService`. The only place that mutates environment/profile state. |
+| `cli.py` | Argument parsing and entry | GUI by default; `--diagnostics`/`--report-out` headless. |
+| `__main__.py` | `python -m hw_identity_sandbox` entry | Uses relative import, which is fine for `-m`. |
+| `ui/app.py` | Tkinter window and pages | Thin over `SandboxService`. No business rules beyond confirmations and dialogs. |
+| `ui/theme.py` | Palette and font names | Single source for UI colours. |
+| `packaging/launcher.py` | PyInstaller entry | Absolute import: PyInstaller executes its entry as a top-level module. |
+| `packaging/version_info.txt` | Windows file version resource | Product and file version 1.2.0. |
+| `HWIdentitySandbox.spec` | Build definition | Points at `packaging/launcher.py` with `pathex=['src']`. |
+
+Dependency direction:
+
+```text
+ui/app.py ──▶ service.py ──▶ store.py, generator.py, models.py,
+                             inventory.py, capabilities.py,
+                             compatibility.py, provisioning.py, diagnostics.py
+cli.py    ──▶ service.py (headless) or ui/app.py (GUI)
+```
+
+`models.py` and `errors.py` have no project dependencies. Provider and store modules do not import the service or UI. Avoid circular imports.
+
+## 4. Data model
+
+### HardwareProfile
+
+Immutable dataclass (`models.py`):
+
+| Field | Type | Rule |
+|---|---|---|
+| `schema_version` | int | Must be `1`. |
+| `profile_id` | str | UUID; lower-case from generator. Used as saved filename. |
+| `name` | str | Trimmed, internal whitespace collapsed, 1-64 characters, no control characters. |
+| `lifetime` | `Lifetime` | `temporary` or `saved`. |
+| `created_at`, `updated_at` | str | UTC ISO-8601 with `Z`. |
+| `board_serial` | str | `SIM-MB-` + 12 upper-case hex digits. |
+| `smbios_uuid` | str | RFC 4122-shaped UUID; upper-case from generator. |
+| `storage_serials` | tuple[str, ...] | 1-8 values, each `SIM-DISK-` + 12 upper-case hex digits. Generator makes 2. |
+| `mac_addresses` | tuple[str, ...] | 1-8 values, `AA:BB:...` upper-case. Locally administered bit set, multicast bit clear. Generator makes 2. |
+| `machine_id` | str | UUID text; lower-case version 4 from generator. |
+| `computer_name` | str | `SIM-PC-` + 4 upper-case hex digits. |
+| `tpm` | `TpmConfig` | `enabled` bool, `backend="hyper-v"`, `version="2.0"`, `key_protector="certificate"`. |
+
+`simulated_values(profile)` returns the display order used by the UI, compatibility checks and tests: motherboard serial, SMBIOS UUID, storage serials, MAC addresses, machine ID, computer name.
+
+`normalize_identifier` removes non-alphanumeric characters and upper-cases text for equality checks only. MAC normalization also inserts colons.
+
+`HardwareProfile.to_dict()` shape:
+
+```json
+{
+  "schema_version": 1,
+  "profile_id": "uuid",
+  "name": "Test profile 1508",
+  "lifetime": "temporary",
+  "created_at": "2026-12-29T19:11:25Z",
+  "updated_at": "2026-12-29T19:11:25Z",
+  "simulated": {
+    "board_serial": "SIM-MB-...",
+    "smbios_uuid": "...",
+    "storage_serials": ["SIM-DISK-...", "SIM-DISK-..."],
+    "mac_addresses": ["02:...", "02:..."],
+    "machine_id": "...",
+    "computer_name": "SIM-PC-...."
+  },
+  "tpm": {"enabled": true, "backend": "hyper-v", "version": "2.0", "key_protector": "certificate"}
+}
+```
+
+`from_dict` checks schema version, required fields and types. With `strict=True` (default) it also runs `validate_profile` and raises `ProfileFormatError` on any error. `strict=False` is only for tests that need an invalid in-memory object.
+
+### Format choices
+
+- Prefixes `SIM-MB-`, `SIM-DISK-`, `SIM-PC-` make simulated serials and computer names obvious in test reports. UUIDs and machine IDs keep standard UUID syntax because test code often parses them as UUIDs. The UI cards, badges and export notices carry the physical/simulated distinction.
+- MAC addresses are locally administered and unicast so they do not collide with real vendor assignments and are valid for Hyper-V static MAC configuration.
+- TPM is described, not applied. Only `hyper-v` backend is valid today. Unknown backends fail validation, which keeps the compatibility and export logic honest.
+
+## 5. Storage and session lifecycle
+
+### Folder layout
+
+Under the data directory (default `%LOCALAPPDATA%\HWIdentitySandbox`):
+
+```text
+profiles/<profile-uuid>.json   Durable saved profiles, one file each
+profile-backups/<backup-id>.json Automatic backups of saved profiles before edits, deletion and restores
+session/session.json           Active environment session and temporary profiles
+logs/app.log                   Rotating log, 1,000,000 bytes x 3 backups
+.instance.lock                 Advisory lock held while a service instance is active
+```
+
+Writes use `atomic_write_text` / `atomic_write_json`: write to a temporary file in the same folder, `flush`, `os.fsync`, then `os.replace`. Failures raise `StorageError`. No direct write ever targets a saved profile or session file in place.
+
+### Saved-profile backups
+
+`ProfileStore.backup_saved(profile_id, reason=...)` copies the current saved profile into `profile-backups/<timestamp>-<random>.json` before an edit, delete or restore. The wrapper stores `schema_version: 1`, `backup_id`, `created_at`, `reason` (`edit`, `delete` or `restore`), `profile_id` and the full saved `HardwareProfile` under `profile`. Writes use `atomic_write_json`.
+
+- `SandboxService.save_current` backs up the on-disk saved profile with reason `edit` before it overwrites it. A backup failure raises `StorageError` and leaves the library file unchanged.
+- `SandboxService.delete_saved` backs up with reason `delete` before it removes the profile. A backup failure aborts the delete.
+- `restore_profile_backup(backup_id=None)` chooses the newest readable backup, or a selected ID. If that profile exists now, it backs up the current version with reason `restore` first. It then writes the restored profile atomically and removes the used backup file only after the write succeeds. If no profile exists now (restoring a deleted profile), no extra backup is made.
+- `list_profile_backups()` validates wrappers and skips malformed files with a warning. It never quarantines or deletes backup files. Backups are sorted newest first by `created_at`, then `backup_id`.
+- `SandboxService.restore_profile_backup` reloads the saved list and, if the workspace holds that same saved profile, replaces the workspace profile with the restored version and clears the dirty flag.
+- Backups live in their own folder, so `profiles/*.json` listing and Cleaner sandbox rules do not treat them as saved profiles or leftovers. Backup files are not encrypted and are not pruned automatically.
+
+### Instance lock
+
+`InstanceLock` opens `.instance.lock` and takes a non-blocking byte lock (`msvcrt.locking` on Windows, `fcntl.flock` elsewhere). A second service pointed at the same folder fails `start()` with `StorageError("Another Hardware Identity Sandbox instance is already using this data directory.")`. The lock is held across `shutdown_environment()` so the app remains the owner while it is open, and is released only by `close()` or process exit.
+
+### Session state
+
+`SessionState` contains:
+
+```json
+{
+  "schema_version": 1,
+  "session_id": "uuid",
+  "started_at": "UTC ISO-8601",
+  "temporary_profiles": [HardwareProfile, ...]
+}
+```
+
+`ProfileStore.open_session()`:
+
+1. Reads any existing `session.json`.
+2. Counts its temporary profiles; a corrupt file is quarantined and counted as 0 with a warning.
+3. Writes a fresh session with a new UUID and no temporary profiles.
+
+Therefore any previous run's temporary state expires on every start, restart, or stale-session recovery. `close_session()` reads the count, deletes `session.json`, and returns the count. The app keeps at most one temporary draft in the workspace, though the store can represent more.
+
+### Service state machine
+
+State in `SandboxService`:
+
+- `_started`: service lock and logger are open.
+- `environment_active`: test environment running.
+- `session`: in-memory copy of `session/session.json`.
+- `current_profile`: profile shown in the workspace or `None`.
+- `current_dirty`: true only when a **saved** profile has unsaved name/vTPM edits.
+- `saved_profiles`: cached list from `profiles/*.json`, newest updated first.
+- `inventory`, `capabilities`: last read-only snapshots.
+- `_logging_closed`: `close()` is one-way.
+
+Transitions:
+
+| Action | Preconditions | Effect |
+|---|---|---|
+| `start()` | not already started/closed | Acquire instance lock; open fresh session; expire stale temps; load saved profiles; set active. |
+| `restart_environment()` | started | Open fresh session; clear current profile and dirty flag; expire temps; reload saved. |
+| `shutdown_environment()` | started, active | Delete session file; clear current/dirty; active=false; keep saved profiles and the instance lock. |
+| `start_environment()` | started, stopped | Same as a fresh session start; active=true. |
+| `close()` | any | If active, shut down the environment; release instance lock; close logger handlers. Idempotent. |
+| `generate_profile()` | active | Remove previous temporary draft (if current), generate with physical values forbidden, save temp, set current, lifetime temporary. |
+| `rename_current(name)` | active + current | Validate and clean name. Temporary: update temp file and memory. Saved: update memory only, set dirty. |
+| `set_tpm_enabled(bool)` | active + current | Same persistence rules as rename. |
+| `save_current()` | active + current + (temp or dirty) | Temporary: validate, write saved file, remove temp, set lifetime saved and dirty false. Saved: validate, overwrite own file, dirty false. Reload saved list. |
+| `reset_current()` | active | Temporary: remove from session, clear workspace. Saved: clear workspace only; library copy stays. |
+| `load_saved(id)` | active | Discard current temporary draft; load saved profile into workspace; dirty false. Unsaved edits to a prior saved profile are discarded (the UI confirms first). |
+| `delete_saved(id)` | started | Remove library file; clear workspace if it held that saved profile. |
+| `export_bundle(target, id=None)` | started; id or current | Build bundle from current or saved profile. Writes files only. |
+
+### In-memory session synchronization
+
+`ProfileStore.save_temporary` returns the updated `SessionState`. After `remove_temporary`, the service calls `_reload_session_locked()` (which calls `ProfileStore.load_session()`). If another temporary-store operation is added, it must update `service.session` the same way; stale in-memory counts were a real bug caught by tests.
+
+### Corrupt data policy
+
+- Saved profile JSON that cannot be parsed or fails validation is renamed to `<name>.corrupt-<UTC stamp>-<nanoseconds>` and skipped. A warning is logged. The app does not delete it.
+- A corrupt `session.json` is quarantined the same way and a fresh session starts.
+- Write errors raise `StorageError`; the UI shows a dialog and logs a warning.
+- Saving a temporary profile writes the durable file first, then removes the temporary copy. If temp removal fails, the service attempts to delete the just-written durable file and re-raises, so the library does not silently show a half-migrated profile.
+
+## 6. Read-only providers
+
+### Inventory
+
+`INVENTORY_SCRIPT` runs once per refresh through `powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand <base64 UTF-16LE>`. Console output encoding is forced to UTF-8. Each CIM class query is wrapped in `try/catch` and errors are collected without aborting the rest.
+
+Classes and sources:
+
+| Row key | Source | Notes |
+|---|---|---|
+| `board_serial` | `Win32_BaseBoard.SerialNumber` | First usable record; placeholders treated as unavailable. |
+| `smbios_uuid` | `Win32_ComputerSystemProduct.UUID` | Braces stripped, parsed as UUID, upper-cased. All-zero and all-F UUIDs are placeholders. |
+| `bios_serial` | `Win32_BIOS.SerialNumber` | Informational extra. |
+| `storage_N` | `Win32_DiskDrive.SerialNumber` | Label is `Storage N`; source footer includes index and model. Placeholder serial rows are shown as "Not available". |
+| `mac_N` | `Win32_NetworkAdapter.MACAddress` | Prefer adapters with `PhysicalAdapter=true` if any; otherwise all with a MAC. Deduplicated by normalized MAC. Source includes connection name/adapter name. |
+| `machine_id` | Registry `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid` | Read with `Get-ItemProperty`. |
+| `computer_name` | `Win32_ComputerSystem.Name` | |
+| `physical_tpm` | `Win32_Tpm`, namespace `root/cimv2/Security/MicrosoftTpm` | Read-only summary ("Present \| enabled \| spec 2.0"). Access denied without elevation is common and marks health partial. |
+
+Normalization in `normalize_inventory_payload`:
+
+- Trim, collapse whitespace, remove control characters, cap at 256 characters.
+- Treat common vendor placeholders as unavailable: empty, "To be filled by O.E.M.", "Default string", all-zero values, all-zero UUIDs, all-F UUID, and similar.
+- Health: `error` when no identifier rows are available (or provider failed), `partial` when some rows are unavailable or provider errors exist, otherwise `ok`.
+- `PhysicalSnapshot.usable_values` is used to forbid generated collisions. It excludes unavailable rows.
+
+`WindowsInventoryProvider.collect()` never raises for provider failures. It returns an `unavailable_snapshot(message)` with `health="error"`. `SandboxService.refresh_inventory` runs the provider outside the state lock, then stores the snapshot.
+
+### Capabilities
+
+`CAPABILITY_SCRIPT` reads:
+
+- Administrator role via `WindowsPrincipal` (for information only).
+- 64-bit OS via `[Environment]::Is64BitOperatingSystem`.
+- OS caption/version/build/architecture from `Win32_OperatingSystem`.
+- `EditionID` from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`.
+- `vmms` service state (`NotInstalled` if `Get-Service` fails; otherwise `Running`/`Stopped`/etc.).
+- Required Hyper-V PowerShell cmdlets missing from `Get-Command`: `Get-VM`, `New-VM`, `Get-VMSwitch`, `New-VMSwitch`, `Add-VMNetworkAdapter`, `Get-VMNetworkAdapter`, `Set-VMNetworkAdapter`, `Set-VMKeyProtector`, `Enable-VMTPM` (all read-only lookups).
+- `HypervisorPresent` from `Win32_ComputerSystem`.
+- `VirtualizationFirmwareEnabled` and `SecondLevelAddressTranslationExtensions` from `Win32_Processor`.
+
+`edition_supports_hyperv` maps known edition IDs: Pro/Pro for Workstations/Enterprise/Education/Server variants → true; Home/Core variants and IoT Core → false; unknown → `None`. `hyperv_installed` is true for installed service states, including `Stopped`. `vtpm_host_ready` is true only when the host is Windows, PowerShell is available, the edition supports Hyper-V, `hyperv_service == "Running"`, and `hyperv_cmdlets_missing == ()`. A `None` cmdlet list means cmdlets were not checked and is not ready. It does not require elevation, because the app itself never runs Hyper-V changes.
+
+Provider failure returns `fallback_capabilities(message)` with `powershell_available=False`; the Compatibility page then shows a failure for PowerShell and an informational pending message.
+
+### PowerShell failure handling
+
+`run_powershell_json` maps `FileNotFoundError`, timeout, other `OSError`, non-zero exit, empty output, invalid JSON and non-object JSON to `ProviderError` with a friendly message. Raw stderr is not put in user-facing messages. Scripts are read-only by construction; do not add `Set-*`, `New-*`, `Remove-*`, registry writes or service changes to these two scripts.
+
+## 7. Compatibility logic
+
+`build_compatibility_report(host, inventory, profile)` returns `CheckResult(check_id, area, title, status, detail)`.
+
+Host checks:
+
+- `host_os`: FAIL if not Windows; PASS otherwise.
+- `host_powershell`: PASS if the capability script parsed; FAIL if unavailable.
+- `host_hyperv`: WARN if the edition cannot include Hyper-V, Hyper-V is absent, status is unknown, the `vmms` service is installed but not running, the required cmdlets are missing, or cmdlet status was not checked; PASS only when `vmms` is running and all 9 required cmdlets are available.
+- `host_admin`: INFO; the app never needs admin rights; exported scripts do.
+
+Profile checks (or one INFO `profile_none` if no profile):
+
+- `profile_format`: FAIL when `validate_profile` returns errors; PASS otherwise (covers format, uniqueness, TPM config and name).
+- `profile_distinct`: compares every simulated value with every available physical row using normalized text. FAIL on collision. INFO if no physical data is available. PASS otherwise, with a note when some physical rows were unavailable.
+- `profile_tpm`: INFO when disabled; WARN when enabled but host is not vTPM-ready; PASS when enabled, valid and host is ready. Invalid TPM config also triggers profile format failure.
+- `isolation_scope`: INFO reminder of what export does and does not apply.
+
+Overall summary: FAIL if any FAIL; else WARN if any WARN; else PASS. The UI shows the count for each status.
+
+## 8. Export bundle and provisioning script
+
+`provisioning.export_bundle(profile, target_dir)` validates the profile, creates the folder, and atomically writes:
+
+- `profile.json`: manifest with bundle type `hwis.profile-bundle`, schema 1, exporter name/version, export time, scope notice, provisioning summary (applied MACs, vTPM config, generation 2, internal switch) and `profile`.
+- `provision-hyperv.ps1`: generated from `_PROVISION_TEMPLATE` with simple marker replacement (`@@VM_NAME@@`, `@@MAC_ARRAY@@`, `@@TPM_ENABLED@@`, `@@PROFILE_ID@@`, `@@PROFILE_NAME@@`, `@@GENERATED_AT@@`). Marker replacement avoids f-string brace problems in PowerShell code.
+- `README.txt`: short scope and run guide.
+
+The script is ASCII-only. Profile name in comments is sanitized: newlines to spaces, comment delimiters broken, non-ASCII replaced. No shell interpolation is used for generated values; MAC addresses and profile ID come from validated fixed formats.
+
+See [HYPERV_VTPM.md](HYPERV_VTPM.md) for the exact commands and assumptions.
+
+## 9. Diagnostics and privacy
+
+- `configure_logging(log_dir)` creates a **dedicated** logger named `hw_identity_sandbox.<random hex>` with a rotating UTF-8 file handler and a 300-line memory handler. Tests can run more than one service without handlers interfering.
+- `close_logging` removes and closes handlers and removes the logger from the logging manager. This matters on Windows: an open `app.log` blocks deletion of temporary test folders and locks files.
+- Log lines include counts, states, session short IDs, profile names and profile ID prefixes. They never include raw physical values or simulated identifier values.
+- `diagnostics_report()` also omits raw physical and simulated identifiers. It includes data folder and log path, environment state, inventory health and row counts, provider error text, host capability facts, compatibility summary and notes.
+- Provider error text may include localized Windows/CIM messages. It does not include the identifier values themselves.
+- User-facing errors: `SandboxService` raises `SandboxError` subclasses; the UI catches them, logs warnings, and shows `messagebox.showerror`. Unexpected UI callback errors go to `_handle_callback_exception`, which logs the traceback to the file only and shows a short dialog. The Diagnostics page never displays tracebacks.
+
+## 10. UI structure
+
+`ui/app.py` has one `SandboxApp(tk.Tk)` window:
+
+- Dark sidebar: brand, four navigation rows, environment status card with session short ID, expiry hint, and Start / Restart / Shut down buttons.
+- Pages are frames in a grid in the content area; `_show_page` raises the selected one and re-renders its data.
+- Workspace: two cards with accent stripes (teal physical, amber simulated), Treeview tables, profile name Entry, TPM Checkbutton, lifetime label, action bar and toast line. An empty-state overlay uses `place` over the simulated tree.
+- Saved profiles: Treeview library on the left, read-only Text details with scrollbar on the right, Load / Export / Restore last backup / Delete buttons. The count label shows the number of saved profiles and backups. Restore is enabled when a readable backup exists.
+- Compatibility: summary strip, vTPM callout with state badge, checks Treeview and full-detail footer.
+- Diagnostics: two read-only Text widgets with scrollbars (report and recent activity), Refresh and Save report buttons.
+- Sizing uses a DPI scale `_SCALE = winfo_fpixels("1i") / 96`. `S(px)` scales pixel dimensions; fonts use point sizes. Windows DPI awareness is set to system-aware before Tk starts.
+- Tk/ttk styling uses the `clam` theme as a base with custom `Hwis.Treeview`, heading and scrollbar styles in `ui/theme.py`.
+- The UI is thin. Business rules are tested through `SandboxService`; UI tests cover rendering, generation, save, load, reset, TPM toggle, environment stop/start, delete, restore saved-profile backup and close with mocked dialogs.
+- `run_gui` starts the service before creating the window, shows an error dialog for startup failures, closes the service if window creation fails, and always closes it after the main loop exits.
+
+### Threading
+
+- `_system_refresh_async` sets `_system_worker_running`, re-renders, and starts a daemon thread that calls `service.refresh_inventory()` then `service.refresh_capabilities()`. Slow PowerShell calls happen off the UI thread and outside the service state lock.
+- Completion posts `_system_refresh_done` with `after(0, ...)`; the worker ignores Tk errors if the window closed meanwhile.
+- The GUI disables the refresh buttons while checks run. The initial refresh is scheduled 120 ms after startup and stored as `_initial_refresh_id` so the UI smoke test can cancel it.
+- All other service calls happen on the UI thread. `SandboxService` methods use a re-entrant lock; `compatibility_checks()` can be called safely from the UI.
+
+### Confirmations
+
+- Closing the app asks only when a temporary profile or unsaved saved-profile edits would be lost.
+- Restart / Shut down ask only when temporary profiles or unsaved edits would be lost.
+- Generate replaces a dirty saved-profile draft only after confirmation; a previous temporary draft is expected to be replaced by Generate.
+- Load, Reset, Delete and restoring over unsaved workspace edits confirm where data would be discarded. Delete says a backup is saved first. Restore over a dirty saved profile warns that workspace edits will be replaced.
+
+## 11. Error handling summary
+
+| Situation | Behaviour |
+|---|---|
+| PowerShell missing | Inventory snapshot health error, all rows "Not available"; compatibility FAIL for PowerShell queries. App continues. |
+| CIM class query fails | Partial inventory; failed rows unavailable; error count in footer and Diagnostics. |
+| `Win32_Tpm` access denied | Physical TPM row "Not available"; health partial; app and sandbox work. |
+| Corrupt profile or session file | Rename to `.corrupt-<stamp>`, log warning, skip file; never overwrite. |
+| Disk full / permission failure on save | `StorageError`, dialog, no partial durable file (atomic temp + replace). |
+| Profile backup write failure before edit save or delete | `StorageError`, dialog, library file unchanged. |
+| Temp removal fails after durable save | Attempt rollback of durable file, then re-raise. |
+| Invalid profile name | `ValidationError`, dialog, entry restored on re-render. |
+| Stopped environment | Generate/Save/Reset/Load disabled; service raises `EnvironmentStateError` if called anyway. |
+| Second instance on same data folder | `StorageError` at start; first instance is unchanged. |
+| Export target is a file or unwritable | `ExportError` / `StorageError`, dialog; no VM or PowerShell command is run. |
+| Unexpected UI exception | Callback exception handler logs traceback to file and shows short dialog. |
+
+## 12. Extension points and how to change things safely
+
+- **New identifier**: add field to `HardwareProfile`, generator, `simulated_values`, validation, UI (automatic via `simulated_values`), compatibility distinctness (automatic), manifest (automatic via `to_dict`), tests and docs. Bump `SCHEMA_VERSION` only with a migration or explicit rejection policy; currently old schemas are rejected.
+- **New provider/backend**: `InventoryProvider` and `CapabilityProvider` are structural protocols; inject fakes into `SandboxService`. For TPM, relax `validate_profile` and extend `provisioning` only when a real, safe backend exists. Update compatibility readiness and docs. Do not silently treat unsupported backends as ready.
+- **New export artifact**: add to `export_bundle`; keep export file-only. If a script is added, parse-check it in tests and never execute it from the app.
+- **New UI page**: add a frame in `self.pages`, a nav row in `_build_sidebar`, and render logic. Keep service as the state owner.
+- **Persistence change**: keep atomic writes; keep temp state under `session/` so it expires; add corrupt-file tests.
+
+## 13. Packaging notes
+
+- The PyInstaller entry must be an absolute-import script (`packaging/launcher.py`). Using `src/hw_identity_sandbox/__main__.py` directly fails at runtime with "attempted relative import with no known parent package".
+- Tkinter and tcl/tk data are bundled by PyInstaller's standard hooks. Runtime data (PowerShell scripts) is embedded in Python source, so no `datas` entries are needed.
+- `console=False` gives a windowed app; `--diagnostics` output is invisible in this mode, so use `--report-out`.
+- The executable is one file with an embedded Python 3.12 runtime and package; expect roughly 10-11 MB.
+- `scripts/build.ps1` builds from any working directory by resolving the project root from `$PSScriptRoot`; `HWIdentitySandbox.spec` uses paths relative to the project root, and the build script sets that directory.
+
+## 15. Game Cleaner
+
+`src/hw_identity_sandbox/cleaner/` adds a second state owner beside `SandboxService`:
+
+- `detector.py`: `EnvironmentPaths` (including `local_low = %USERPROFILE%\AppData\LocalLow`), read-only `WindowsRegistryReader`, `detect_installations()`, `build_rules()`. Rules are explicit `(root, patterns, recursive, max_depth, min_age_seconds)` entries. Folder-name variants for Robrun are de-duplicated by case-folded path. The host-verified Robrun layout adds `robrun_locallow_logs`: non-recursive direct log patterns under `LocalLow\Kefir\<ROB RUN, Rob Run, Robrun, ROBRUN>` only.
+- `models.py`: immutable `CleanupCandidate`, `ScanResult`, `CleanupResult`, `BackupRecord`, `RestoreResult`, labels and `format_bytes()`. `CleanerError` derives from `SandboxError`.
+- `service.py`: `CleanerService`. A `scan()` walks only rule roots with `os.scandir`, skipping symlinks/junctions, denied path segments and protected filename words. Candidates store root-relative POSIX paths, file count and size. A synthetic `sandbox_session` candidate previews active/stale temporary profiles; it is expired through `SandboxService.purge_temporary_profiles()`.
+- Cleanup creates `cleaner/transactions/<timestamp>-<id>/manifest.json` with state `in_progress` before moving files. Each file gets `files/<index>/<relative path>`. Same-volume `os.replace` is the fast path; cross-volume uses copy to `.part`, replace, unlink. Per-file OS errors are recorded while other files continue. Unexpected exceptions roll back immediately; process death leaves an `in_progress` manifest for the next start/scan to roll back.
+- Restore reads a `completed` manifest, re-validates roots/relative paths against current rules and refuses to overwrite any existing original path. Conflicts remain backed up. Fully restored transactions become `restored`.
+- UI: Cleaner page uses `_start_cleaner_job()`. Worker threads only write to a `queue.Queue`; the Tk main thread polls the queue via `after`, so no Tk call happens from worker threads. Scan/clean/restore update the preview, progress bar, backup text and Diagnostics report.
+- Data: `<data dir>/cleaner/transactions/`. Saved profiles, `profile-backups/` and exported bundles are never candidates.
+- Diagnostics: `SandboxApp` attaches `service.cleaner`; `SandboxService.diagnostics_report()` appends the cleaner report. `run_diagnostics` in `cli.py` also attaches a cleaner for the section.
+
+Safety layers: approved rule roots, pattern allow-list, deny segments/words, no symlink/junction traversal, cleanup-time revalidation of rule ID, root, pattern, deny words, depth and minimum age, restore-time validation of roots, relative paths and every parent folder (links rejected), mandatory backup-before-remove, backup paths restricted to `files/...`, no-overwrite restore, and no execution of any discovered game content. Interrupted recovery runs before a scan builds its preview. Malformed manifests are ignored with a warning; `needs_attention` backups keep warning on later scans.
+
+## 14. Related documents
+
+- [HYPERV_VTPM.md](HYPERV_VTPM.md)
+- [CLEANER.md](CLEANER.md)
+- [QA_REPORT.md](QA_REPORT.md)
+- [TESTING.md](TESTING.md)
+- [AI_HANDOVER.md](AI_HANDOVER.md)
+- [../README.md](../README.md)

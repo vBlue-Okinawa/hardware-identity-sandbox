@@ -1,0 +1,39 @@
+{
+  "platform": "win32",
+  "machine": "AMD64",
+  "cleaner": {
+    "fixture_files": 3000,
+    "scanned_candidates": 4,
+    "scanned_files": 4001,
+    "scanned_bytes": 1024256,
+    "scan_wall_ms": 913.6,
+    "scan_cpu_ms": 906.2,
+    "scan_tracemalloc_peak_mb": 0.9,
+    "clean_wall_ms": 1739.6,
+    "clean_cpu_ms": 1687.5,
+    "clean_files": 4001,
+    "clean_ok": true,
+    "restore_wall_ms": 1850.4,
+    "restore_cpu_ms": 1812.5,
+    "restore_files": 4001,
+    "restore_ok": true
+  },
+  "packaged": {
+    "exe_size_mb": 10.75,
+    "gui_window_ready_ms_median": 664.4,
+    "gui_window_ready_ms_runs": [
+      664.4,
+      686.8,
+      651.2
+    ],
+    "gui_peak_working_set_mb_median": 47.1,
+    "headless_diagnostics_ms_median": 875.4,
+    "headless_diagnostics_ms_runs": [
+      875.4,
+      884.8,
+      875.2
+    ],
+    "headless_peak_working_set_mb_median": 36.4,
+    "runs": 3
+  }
+}
