@@ -23,9 +23,9 @@ This pass keeps the 1.7.0 layout, navigation, black/purple colour scheme, compac
 
 ### Distribution and GitHub publication
 
-- Published on GitHub on 2026-12-30 in the **private** repository [vBlue-Okinawa/hardware-identity-sandbox](https://github.com/vBlue-Okinawa/hardware-identity-sandbox), under the authorised account `vBlue-Okinawa`. The existing history was preserved with no rewrite. Release commit: `b624a3f`; annotated tag: `v1.8.0`; release: [v1.8.0](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases/tag/v1.8.0).
+- Published on GitHub on 2026-12-30 in the repository [vBlue-Okinawa/hardware-identity-sandbox](https://github.com/vBlue-Okinawa/hardware-identity-sandbox), under the authorised account `vBlue-Okinawa`. The existing history was preserved with no rewrite. Release commit: `b624a3f`; annotated tag: `v1.8.0`; release: [v1.8.0](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases/tag/v1.8.0).
 - Release assets: `HWIdentitySandbox.exe`, `HWIdentitySandbox-1.8.0-win64.zip` and `SHA256SUMS.txt`. GitHub reports SHA-256 digests `sha256:3fcf8f5ac6cd8e3c2ec5d994050a7b138f4c899014e0c3d57f51bf2a48dd0e6b`, `sha256:ca0753866295e6414b86c96af37dde642ecc654d8e1afeed967e3faf87da9692` and `sha256:41954a519e004b0f137ac4d4688c059f729ef2b02c6fee0e1032aaf143008369`. Downloaded release assets passed `sha256sum -c` and matched the local `dist/` files byte-for-byte. `releases/latest` resolves to `v1.8.0` (not draft, not prerelease).
-- The repository is private as confirmed by the user, so downloads need repository access. The GitHub CLI is installed persistently and the workflow is recorded in `AGENTS.md` for future changes.
+- Repository visibility was changed to **public** on 2026-12-30 at the user's request, with existing history, tags and v1.8.0 release assets unchanged. Anonymous downloads of all three release assets returned HTTP 200, passed `sha256sum -c` and matched local files byte-for-byte. The GitHub CLI is installed persistently and the workflow is recorded in `AGENTS.md` for future changes.
 
 ## 1.7.0 - 2026-12-30
 
