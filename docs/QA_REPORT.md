@@ -1,6 +1,8 @@
 # Development, Testing and Quality Report
 
-Version 1.3.0 (follow-up to the 1.2.0 report below), 2026-12-30. Development host: Windows 11 Home (build 26300), AMD64, Python 3.12.10. All automated tests used temporary directories and fixtures; no real game installation or personal file was cleaned. Sections 1-9 record the history of versions up to 1.2.0; section 10 records version 1.3.0.
+Version 1.4.0 (follow-up to the 1.3.0 and 1.2.0 reports below), 2026-12-30. Development host: Windows 11 Home (build 26300), AMD64, Python 3.12.10. All automated tests used temporary directories and fixtures; no real game installation or personal file was cleaned in 1.4.0 development. Sections 1-9 record the history of versions up to 1.2.0; section 10 records version 1.3.0, including its real-file deletion incident; section 11 records version 1.4.0.
+
+> **Audit incident disclosure (1.3.0, still relevant):** during the independent 1.3.0 audit, an ad-hoc script used a temporary cleaner environment without a fake registry reader. It found the real Rust install and moved 102 real allow-listed log/media files into a temporary backup folder that was deleted on exit. Those files are not recoverable. Section 10 has the full disclosure. Version 1.4.0 adds fail-closed boundaries and regression tests; see section 11.
 
 ## 1. Implemented functionality
 
@@ -205,3 +207,56 @@ Revo Uninstaller is not installed; no side-by-side comparison was measured. Numb
 - Backups are plain JSON/plain files, not encrypted. Cleaner restore checks size, not a cryptographic checksum. Cleaner backup selection is available through `restore_backup(backup_id)` in the API, while the Cleaner page restores the latest backup; individual selection in the UI is implemented for saved-profile backups.
 - Session recovery expires stale temporary profiles and logs notes; it does not resume a session.
 - No Revo comparison. Executable unsigned.
+
+## 11. Version 1.4.0 (2026-12-30)
+
+Version 1.4.0 follows the 1.3.0 incident. The main goal is fail-closed test/audit isolation, backup integrity and safer, clearer backup management.
+
+### Implemented changes
+
+- **Fail-closed fixture isolation (`isolation.py`, `CleanerService`):** `env=...` now means isolated mode and requires an explicit `registry_reader` (empty/fake registry); otherwise the constructor raises `ValueError`. The cleaner computes one narrow boundary from the data folder's parent and all environment roots before creating its store. Broad or mixed roots (system temp root itself, a user profile, separate temp trees) raise `IsolationError`. Rules, detected installs, custom paths, manifests and restore targets outside the boundary are ignored or refused. Isolated manifests record `isolation_root`.
+- **Cross-boundary backup refusal:** backups from another boundary, with non-string fields or item roots outside the current boundary are never listed, restored, pruned, deleted or auto-recovered; the folder is kept untouched. This is the direct regression protection for the 1.3.0 incident, where a temporary-env cleaner used the real registry and cleaned 102 real Rust files into a temp backup. Regression tests reproduce that scenario with a fake registry that points outside the fixture boundary and assert the outside files are untouched.
+- **Real-host cleaning authorization:** real-host `clean()` requires `confirm_real_host=True`; the UI asks for confirmation showing file count, size and locations. Real-host cleaning refuses if the backup folder is inside the system temporary directory, so temporary-directory cleanup cannot delete backups of real files.
+- **SHA-256 cleaner backups:** every new backup item stores a plaintext SHA-256, content size, stored size and encryption flag; manifests record `checksum_algorithm: sha256`. Restore verifies size and SHA-256 (decrypting first if needed), and refuses damaged/tampered backups while keeping them. `verify_backups()` reports verified/legacy/failed counts, files, bytes and first issues. Legacy 1.3.0 backups with size only stay readable and show as `Legacy`.
+- **Optional backup encryption (`backup_crypto.py`):** Windows DPAPI (`CryptProtectData`/`CryptUnprotectData` via ctypes), no third-party dependency. Off by default; `backup_security.encrypt_backups` or the **Encrypt new backups with Windows DPAPI** checkbox applies it to new saved-profile backups (full wrapper) and cleaner backup files. Payloads use `HWIS-ENC1` + base64; plaintext SHA-256 is verified after decryption. Per Windows user/computer only; no passphrase or cross-user recovery.
+- **Cleaner backup management UI:** **Backups...** opens a dialog with Created, Game/option, Files, Content size, Stored size, Integrity and Encrypted, a detail area with original locations and storage consumption, and Restore selected / Delete selected / Verify all / Close. Worker-backed so the UI stays responsive. **Folders...** adds/removes custom Rust/Robrun folders via the graphical folder picker with marker validation, so `settings.json` editing is not needed. **Cancel scan** stops a read-only scan safely; cleanup/restore/verify/delete finish their transaction.
+- **Reliability and performance:** `_sha256_file` uses `hashlib.file_digest`; restore/verify each open a backup file once (read head, seek, digest). Scan supports a cancel event. Atomic byte writes are used for encrypted/ciphertext backups. Session recovery notes now include the previous session start time. Error messages in the UI name the problem and a recovery step.
+- **Tests:** 176 total (up from 154). New `tests/test_safety_backups.py` has 19 tests; UI smoke has 13; the 150% DPI layout subprocess now covers the new dialogs. Added regression tests for outside-boundary registry paths, missing registry reader, broad/mixed roots, real-host confirmation and temp-backup refusal, cross-environment/tampered manifests, custom folder validation, scan cancel, SHA-256 tamper/legacy/retention edges, DPAPI round trips and tamper, selected Cleaner restore/verify/delete, and saved-profile encryption.
+- **Incident disclosure:** preserved in this report (header, section 10, this section), `README.md`, `CHANGELOG.md`, `docs/CLEANER.md`, `docs/AI_HANDOVER.md` and `AGENTS.md`.
+
+### Tests, build and visual review
+
+- Full suite: **176 tests**, `OK` (`Ran 176 tests in 13.882s`). Build: `scripts\build.ps1` ran all 176 tests in 12.391 s and built `dist\HWIdentitySandbox.exe` (11,111,422 bytes, 10.6 MB, version 1.4.0, unsigned). `ruff --select F,E9` passed.
+- `--version` returned `Hardware Identity Sandbox 1.4.0`. Headless `--mock-inventory --diagnostics --report-out` with a temporary data folder and mock inventory exited 0 with `Build mode: frozen executable`, profile/Cleaner backup-encryption lines, backup policy/storage/integrity lines, Cleaner fixture-isolation/checksum lines and vTPM readiness detail. The app closed cleanly.
+- Final executable launched with `--mock-inventory` and a temporary fixture data folder at 1280x860, 100% scaling. **Viewed in the real window:** Workspace page and Cleaner page (new Backups.../Folders... buttons, backup summary, scan result, disabled Cancel scan control, fixture Cleaner backup and custom path entries). The app closed cleanly. **Not viewed in the final built window:** the new Cleaner backups dialog, folder picker and saved-profile encryption checkbox (the desktop driver minimized the window before a dialog screenshot). Those controls are covered by real-Tk UI tests and the 150% layout test only.
+- The Cleaner page also showed a real read-only host scan (Robrun LocalLow logs, 2 files, 669.8 KB; detected real custom fixture paths during review setup). No real game file was cleaned during 1.4.0 development.
+- Real host readiness unchanged: Windows 11 Home / `Core`, Hyper-V `NotInstalled`, 9 of 10 cmdlets missing, `vtpm_host_ready=False`.
+
+### Benchmark (median of 3 packaged runs; same 4,001-file fixture as earlier releases)
+
+| Measurement | 1.2.0 baseline | 1.3.0 | 1.4.0 | Note |
+|---|---:|---:|---:|---|
+| Executable size | 10.75 MB | 10.56 MB | 10.6 MB | 11,111,422 bytes |
+| Cleaner scan | 914 ms | 933.8 ms | 693.8 ms | faster; scan allocation peak 0.41 MB |
+| Cleanup + backup | 1,740 ms | 1,500.8 ms | 2,546.5 ms | slower: per-file SHA-256 reads |
+| Restore | 1,850 ms | 1,543.3 ms | 3,656.1 ms | slower: size + SHA-256 before each write |
+| GUI window ready | 664 ms | 670.9 ms | 717.1 ms | within run noise |
+| GUI peak working set | 47.1 MB | 47.2 MB | 47.5 MB | unchanged |
+| Headless diagnostics | 875 ms / 36.4 MB | 961.8 ms / 36.5 MB | 897.0 ms / 36.7 MB | within run noise |
+
+Cleanup and restore are slower than 1.3.0 because every backed-up file now gets a SHA-256 checksum read and restore verifies plaintext before writing. Numbers are machine-specific and include filesystem and security-scanner overhead. Revo Uninstaller was not installed, so no comparison was measured.
+
+### Remaining limits in 1.4.0
+
+- New Cleaner backups/folder/encryption dialogs were not visually inspected in the final built window; only Workspace and Cleaner pages were viewed.
+- Backup encryption is optional and Windows-DPAPI-only (per user/computer, no passphrase, no cross-user recovery). Cleaner backups are unencrypted by default.
+- SHA-256 adds measurable cleanup/restore time on thousands of files.
+- Cancellation is safe for scans only. Cleanup, restore, verify and delete finish their current safe transaction.
+- Hyper-V provisioning is still export-only and not executed; actual VM/vTPM creation is unverified. Windows 10, Pro/Enterprise, elevated TPM queries, ARM64, non-English Windows and DPI above 100% by eye remain unverified.
+- Real Rust and Robrun layouts were verified on one host install each; other stores/launchers are unverified.
+- Session recovery includes the previous session start time and quarantines corrupt files; it does not resume an interrupted editing session.
+- Executable is unsigned. No Revo Uninstaller comparison was measured.
+
+### Independent audit
+
+Pending final independent audit in this release cycle.

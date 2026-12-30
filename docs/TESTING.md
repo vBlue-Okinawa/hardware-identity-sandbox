@@ -1,6 +1,6 @@
 # Testing
 
-Version 1.3.0, 2026-12-30. All automated tests use mock hardware data, mock host facts, temporary game-folder fixtures or parser-only PowerShell checks. They do not change hardware identifiers, firmware, TPM state, Windows features or real game installations.
+Version 1.4.0, 2026-12-30. All automated tests use mock hardware data, mock host facts, temporary game-folder fixtures or parser-only PowerShell checks. They do not change hardware identifiers, firmware, TPM state, Windows features or real game installations.
 
 ## Commands
 
@@ -46,9 +46,10 @@ Remove `.verify-data` afterwards. The app never requires admin rights for these 
 | `tests/test_compatibility_provisioning.py` | 23 | PASS/WARN/FAIL/INFO outcomes, collision failure, missing inventory, non-Windows host, pending host info, stopped Hyper-V service, missing cmdlets, old Windows build and CPU virtualization/SLAT warnings; manifest scope, script ASCII/content/comment hardening, internal-switch guard, 10-cmdlet preflight, disabled vTPM, invalid profile export refusal, bundle overwrite refusal, partial-export rollback, PowerShell parser check (two tests). |
 | `tests/test_service.py` | 32 | Environment lifecycle, temp expiry on restart/shutdown/close/stale session, physical-forbidden generation input, single temp draft, saved-value collision avoidance, rename/save/edit/TPM toggle/load/reset/delete, invalid delete ID validation, export, diagnostics redaction and backup/vTPM detail, instance lock through the service, startup recovery notes, mock-ready host, CLI `--diagnostics` and `--report-out`, automatic backup before edit/delete, restore chains, backup failure blocks changes, policy update/prune/verify/delete APIs, selected restore. |
 | `tests/test_cleaner.py` | 35 | Detection (Steam default/custom library, Steam registry roots, valid custom settings paths, custom path marker validation, registry Robrun, ROB RUN variant, host-verified `Rob Run` install with `LocalLow\Kefir\ROB RUN` logs, Rust root logs and `temp` media cache), fixture registry guard, allow-list accuracy, protected files, permission failures, tampered root/path/rule/allow-list, backup/restore byte round trip and size-mismatch rejection, flat backup layout, restore conflicts, manifest path checks and malformed manifests, interrupted-cleanup rollback before preview and conflict handling, backup pruning limits and prune after restore/policy update, sandbox temp/saved/leftover handling, 900-file performance guard, failed load/generate/restart regressions. |
-| `tests/test_ui_smoke.py` | 10 | Real Tk window with mock providers and temp folder: all pages, generate, save, TPM toggle, environment stop/start, reset, load, delete, Saved-page backup restore, Backups manager (list, select, restore, verify, policy validation/save, delete, close), Cleaner preview/toggle/clean/restore/empty state, diagnostics cleaner section, close confirmation, GUI startup failure paths; isolated high-DPI layout subprocess. Skips if Tk cannot create a window. |
+| `tests/test_safety_backups.py` | 19 | Fail-closed fixture boundaries, audit-incident regression (outside registry path ignored and untouched), env without registry reader rejection, broad/mixed roots fail before store creation, real-host confirmation and temp-backup refusal, cross-environment/tampered manifest backup refusal, custom folder validation, scan cancellation, SHA-256 metadata/verify/tamper rejection, legacy size-only restore, selected restore/delete, extreme retention limits, DPAPI encryption round trip/tamper/restore for cleaner and saved-profile backups, profile retention limits. |
+| `tests/test_ui_smoke.py` | 13 | Real Tk window with mock providers and temp folder: all pages, generate, save, TPM toggle, environment stop/start, reset, load, delete, Saved-page backup restore, Backups manager (list, select, restore, verify, policy validation/save, encryption checkbox save, delete, close), Cleaner preview/toggle/clean/restore/empty state, Cleaner backups dialog (metadata, original locations, selected restore, verify, delete), custom folder picker add/remove/reject, diagnostics cleaner section, close confirmation, GUI startup failure paths; isolated high-DPI layout subprocess covering the new dialogs. Skips if Tk cannot create a window. |
 
-Total: **154 tests**.
+Total: **176 tests**.
 
 Helper: `tests/helpers.py` supplies `TempServiceCase`, which creates a `TemporaryDirectory` and registers `service.close()` cleanups. Cleanups run newest-first, so services close and release log files before the temp folder is removed.
 
@@ -58,9 +59,10 @@ Helper: `tests/helpers.py` supplies `TempServiceCase`, which creates a `Temporar
 - `MockCapabilityProvider`: Windows 11 Pro mock host. Default `hyperv_service="NotInstalled"` exercises the "sandbox works, vTPM needs setup" path. Pass `hyperv_service="Running"` for the ready path, or `hyperv_cmdlets_missing=(...)` for the missing-cmdlet path.
 - `FakeRunner` in inventory/capability tests: returns `CommandResult` objects or raises `FileNotFoundError` / `TimeoutExpired` without starting a process.
 - `RecordingGenerator` in service tests: records the `forbidden_values` passed by the service.
-- UI test patches `messagebox.askyesno` to return `True`; it does not open modal dialogs. Folder dialogs are not exercised by the UI test; export is covered through the service.
+- UI tests patch `messagebox.askyesno` to return `True` and `filedialog.askdirectory` to return a temporary fixture folder; no real folder picker or message box is opened. Export is covered through the service.
 - The PowerShell parser tests use the real `powershell.exe` only to parse generated script files with `[System.Management.Automation.Language.Parser]::ParseFile`. The script is not executed.
-- `CleanerService` fixture tests pass both a temporary `env` and an empty/fake `registry_reader`. A dedicated test asserts that a custom `env` without `registry_reader` raises `ValueError`, so fixture code cannot silently read the real uninstall/Steam registry.
+- `CleanerService` fixture tests pass both a temporary `env` and an empty/fake `registry_reader`. A dedicated test asserts that a custom `env` without `registry_reader` raises `ValueError`. Isolated cleaners also require all fixture paths to share one narrow boundary; tests prove an outside registry path is ignored and its files stay untouched.
+- Windows DPAPI encryption tests use small temporary fixture payloads only; no real key, certificate, TPM or system setting is changed.
 
 ## Latest automated results
 
@@ -69,23 +71,24 @@ Run on 2026-12-30 on Windows 11 Home (build 26300), Python 3.12.10, from Git Bas
 ```text
 PYTHONPATH=src .venv/Scripts/python.exe -m unittest discover -s tests
 ----------------------------------------------------------------------
-Ran 154 tests in about 7-9s
+Ran 176 tests in about 12-14s
 
 OK
 ```
 
-The full suite passed 12 consecutive runs after the Tk cleanup fix. The final 1.3.0 build ran the expanded 154-test suite in 6.875 s and passed (see `docs/QA_REPORT.md` for the recorded build output).
+The final 1.4.0 build ran all 176 tests in 12.391 s and passed. Earlier 1.3.0 runs passed 12 consecutive full-suite runs after the Tk cleanup fix.
 
 Additional checks on 2026-12-30:
 
 - `ruff check src tests scripts/benchmark.py --select F,E9`: all checks passed.
-- `python scripts/benchmark.py`: results recorded in `docs/benchmark-results.json` (4,001 files; GUI and headless packaged app measured from the PyInstaller child process).
+- `python scripts/benchmark.py`: results recorded in `docs/benchmark-results.json` (4,001 fixture files; isolated cleaner with temporary env/fake registry; GUI and headless packaged app measured from the PyInstaller child process).
 - Real read-only scan: Rust detected at `C:\Program Files (x86)\Steam\steamapps\common\Rust` from the uninstall entry; `output_log.txt` (34 KB) and `temp` downloaded media cache (101 files, 45.2 MB) were listed in fixture-env review. Robrun LocalLow logs: 2 files (669.8 KB). No real file was cleaned.
 - Host readiness on the real host: edition `Core`, Hyper-V `NotInstalled`, 9 of 10 required cmdlets missing (`New-SelfSignedCertificate` is present), `vtpm_host_ready=False`.
-- Built executable 1.3.0: `--version` returns `Hardware Identity Sandbox 1.3.0`; headless `--mock-inventory --diagnostics --report-out` exits 0 with `Build mode: frozen executable`, backup policy/storage/integrity lines, Cleaner policy/custom-path lines and vTPM readiness detail. Size 11,073,197 bytes (10.56 MB).
-- Real-window review of the built executable: Backups manager list, selection, **Verify all** (`4 verified, 0 legacy, 0 failed`), retention fields and status line; Cleaner fixture clean/restore (2 files, 3.0 KB) and backup removal; Saved profiles, Compatibility and Diagnostics pages; clean close. The dialog height was fixed after the first review clipped the status line. The final post-audit rebuild was launched and its Workspace page and clean close were re-checked; the dialog layout did not change after its reviewed build.
+- Built executable 1.4.0: `--version` returns `Hardware Identity Sandbox 1.4.0`; headless `--mock-inventory --diagnostics --report-out` exits 0 with `Build mode: frozen executable`, profile/Cleaner backup-encryption lines, backup policy/storage/integrity lines, Cleaner fixture-isolation/checksum lines and vTPM readiness detail. Size 11,111,422 bytes (10.6 MB).
+- Real-window review of the final 1.4.0 executable: launched with mock data and a temporary fixture data folder; Workspace and Cleaner pages inspected. Cleaner showed the new Backups... / Folders... buttons, backup summary, scan result and disabled Cancel scan control; fixture Cleaner backup and custom path entries appeared; clean close. The new Cleaner backups, folder picker and saved-profile encryption controls were exercised by real-Tk tests and the 150% layout test but **were not visually inspected in the built window** (the desktop driver minimized the window before a dialog screenshot).
+- 1.3.0 real-window review (historical): Saved profiles, Backups manager list/selection/Verify all/retention fields/status line, Cleaner fixture clean/restore and removal, Compatibility and Diagnostics; dialog height was fixed after the first review. The 1.3.0 final post-audit rebuild re-checked Workspace and clean close.
 
-Performance summary (median of 3 packaged runs; details in `docs/benchmark-results.json`): scan 933.8 ms, clean + backup 1,500.8 ms, restore 1,543.3 ms for 4,001 files; scan allocation peak 0.41 MB; GUI window ready 670.9 ms; GUI peak working set 47.2 MB; headless diagnostics 961.8 ms and 36.5 MB; executable 10.56 MB. Revo Uninstaller was not available for comparison.
+Performance summary (median of 3 packaged runs; details in `docs/benchmark-results.json`): scan 693.8 ms, clean + backup 2,546.5 ms, restore 3,656.1 ms for 4,001 files; scan allocation peak 0.41 MB; GUI window ready 717.1 ms; GUI peak working set 47.5 MB; headless diagnostics 897.0 ms and 36.7 MB; executable 10.6 MB. Cleanup and restore are slower than 1.3.0 because every backed-up file now gets a SHA-256 checksum read. Revo Uninstaller was not available for comparison.
 
 ## Real read-only provider check
 
@@ -119,6 +122,7 @@ Reviewed in the real window (screenshots in `docs/screenshots/`):
 2. Generate profile: eight simulated rows, temporary lifetime label, TPM plan text, Save/Reset/Export enabled, toast message.
 3. Save profile: lifetime changes to "Saved profile | persists across restarts"; Save disabled; toast confirms the profile name.
 4. Saved profiles page: library row, selected details with values and vTPM plan, scrollbar, Load/Export/Delete enabled. After a saved edit or delete, the count label includes backups and **Restore last backup** is enabled; restoring puts the previous version back and keeps a backup of the replaced version.
+   - **1.4.0:** Workspace and Cleaner pages were inspected in the final executable (see Latest automated results). The new Cleaner backups dialog, folder picker and encryption checkbox were not visually reviewed in the final window; they are covered by Tk tests and the DPI layout test.
    - **1.3.0:** **Backups...** opens the backup manager. The first review found the bottom status line clipped; the dialog height was increased to 900x660. The rebuilt executable showed all four fixture backups, size and **Verified** state, a visible status line (`4 backup(s), 4.2 KB. Limits: age 30 day(s), count 100, total 200 MB.`), retention fields, **Save limits**, **Remove expired now**, and **Verify all** (`Integrity check: 4 verified, 0 legacy, 0 failed (4.2 KB).`). Selecting a row enabled **Restore selected** and **Delete selected**. The window closed normally.
 5. Compatibility page: summary strip "Works with limits", counts PASS 4 / WARN 2 / FAIL 0 / INFO 2, vTPM callout "HYPER-V NOT READY", check rows; selecting a row shows its full detail in the footer.
 6. Diagnostics page: report and activity log have visible scrollbars; report shows `Build mode: frozen executable`, mock host, 1 saved profile; activity log lists startup, inventory/capability refresh, generation and save.
@@ -128,7 +132,8 @@ Reviewed in the real window (screenshots in `docs/screenshots/`):
 ## Not verified yet
 
 - Actual Hyper-V VM creation, static MAC assignment inside a running guest, vTPM enablement, and PFX-based key protector recovery. The development machine is Windows 11 Home without Hyper-V. Only PowerShell syntax parsing and the 10-cmdlet preflight check were tested. See [HYPERV_VTPM.md](HYPERV_VTPM.md).
-- Cleaner against real Rust or Robrun installations. All destructive tests used temporary fixture folders. The real host scan listed Rust root `output_log.txt` and `temp` media cache plus Robrun LocalLow logs; the fixture review unchecked Rust before cleaning, so only fixture files were removed and restored.
+- Cleaner against real Rust or Robrun installations. All destructive tests used temporary fixture folders. The real host scan listed Rust root `output_log.txt` and `temp` media cache plus Robrun LocalLow logs; the 1.3.0 fixture review unchecked Rust before cleaning, so only fixture files were removed and restored. No real game file was cleaned in 1.4.0 development.
+- Visual review of the new 1.4.0 dialogs at 100% and above; only the Workspace and Cleaner pages were viewed in the final built window.
 - Revo Uninstaller comparison: Revo was not installed, so no side-by-side measurements or manual-click counts were taken.
 - Robrun and Rust layout beyond the verified `Rob Run` install, `LocalLow\Kefir\ROB RUN` logs and one Rust Steam install; other stores, versions or custom launchers are unverified. Use `custom_game_paths` in `settings.json` after a read-only check.
 - Real TPM data with elevation, administrator versus non-administrator runs beyond the information-only flag, and Windows 10 or Pro/Enterprise hosts.

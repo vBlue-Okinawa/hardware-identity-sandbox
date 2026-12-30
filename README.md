@@ -19,15 +19,15 @@ A standalone Windows desktop tool for hardware-identity testing. It shows this c
 | Clear separation | Physical values are in a teal "PHYSICAL HARDWARE / READ-ONLY" card. Simulated values are in an amber "SIMULATED PROFILE / SANDBOX ONLY" card. Export files and logs say the same. |
 | Compatibility checks | Checks Windows/PowerShell availability, Windows edition, Hyper-V service, profile format, physical-value collisions and vTPM readiness. |
 | Diagnostics and errors | Rotating log file, in-app activity log, redacted diagnostic report, and user-facing error dialogs. Corrupt files are quarantined, not deleted. |
-| Game Cleaner | Dedicated Cleaner tab for Rust, Robrun (ROB RUN) and sandbox test data. It detects installations from Steam, registry and custom paths, previews supported leftovers, cleans with automatic backups, restores backups and recovers interrupted cleanups. See [docs/CLEANER.md](docs/CLEANER.md). |
-| Backup management | Saved-profile backups are checksummed and pruned by age, count and total size. The **Backups...** manager restores or deletes a selected backup, verifies all backups and edits retention limits. Cleaner backups follow the same policy. |
+| Game Cleaner | Dedicated Cleaner tab for Rust, Robrun (ROB RUN) and sandbox test data. It detects installations from Steam, registry and custom paths, previews supported leftovers, cleans with automatic SHA-256-checksummed backups, restores backups, selects individual backups, cancels scans and recovers interrupted cleanups. Folders... adds custom install folders without editing files. See [docs/CLEANER.md](docs/CLEANER.md). |
+| Backup management | Saved-profile and Cleaner backups are checksummed and pruned by age, count and total size. Optional Windows DPAPI encryption protects new backups for the current Windows user and computer. The **Backups...** managers restore or delete a selected backup, verify all backups and edit retention limits. |
 | Standalone executable | `dist\HWIdentitySandbox.exe`, built with PyInstaller as one windowed file (about 10.6 MB). |
 
 ## Game Cleaner
 
-Open the **Cleaner** tab. The app scans only approved temp, cache, log, crash-dump and sandbox leftover folders for Rust, Robrun (ROB RUN) and the sandbox itself. The tab opens with a preview scan. Select or clear the three options, then click **Clean selected**. Every removed file is stored in a backup that **Restore last backup** can put back. Saved sandbox profiles are never touched.
+Open the **Cleaner** tab. The app scans only approved temp, cache, log, crash-dump and sandbox leftover folders for Rust, Robrun (ROB RUN) and the sandbox itself. The tab opens with a preview scan. Select or clear the three options, then click **Clean selected**. Every removed file is stored in a SHA-256-checksummed backup that **Restore last backup** or **Backups...** can put back. Saved sandbox profiles are never touched. Real-host cleanup asks for explicit confirmation and shows the folders and size first. **Cancel scan** stops a read-only scan safely. **Folders...** opens a picker for custom Rust/Robrun installation folders.
 
-Rust detection reads Steam's `SteamPath`, `libraryfolders.vdf` in `steamapps` and `config`, uninstall entries and known data folders. Validated real-host rules cover `output_log*.txt` in the Rust install root and downloaded media cache in `<Rust install>\temp` (`*.webm`, `*.png`, `*.jpg`, `*.jpeg`). Custom installation folders for Rust and Robrun can be added in `settings.json` under `custom_game_paths`.
+Rust detection reads Steam's `SteamPath`, `libraryfolders.vdf` in `steamapps` and `config`, uninstall entries and known data folders. Validated real-host rules cover `output_log*.txt` in the Rust install root and downloaded media cache in `<Rust install>\temp` (`*.webm`, `*.png`, `*.jpg`, `*.jpeg`). Custom installation folders are added with **Folders...** (or `custom_game_paths` in `settings.json`) and validated for game markers.
 
 - Cleanup boundaries, supported patterns and backup format: [docs/CLEANER.md](docs/CLEANER.md).
 - Tests, benchmarks and limitations: [docs/QA_REPORT.md](docs/QA_REPORT.md).
@@ -43,6 +43,7 @@ This project is deliberately a **sandbox**, not a spoofer.
 - An optional exported PowerShell script can create a new Hyper-V Generation 2 VM on an internal switch, set the profile's static MAC addresses on that VM and enable a certificate-protected virtual TPM. It runs only when you review it and start it yourself from an elevated shell. It does not change host firmware, the host TPM or host Windows identifiers.
 - The exported script does not inject motherboard serial, SMBIOS UUID, storage serial, machine ID or computer name values into the guest. Those remain manifest-only test data for a guest test harness.
 - The Cleaner uses explicit allow-listed folders and filename patterns. It skips anti-cheat folders, configs, saves, credentials, binaries and linked folders. It never scans the whole disk, edits the registry, or uses uninstall scripts.
+- Tests, benchmarks and QA fixture runs run inside a fail-closed temporary boundary. A fixture cleaner cannot read the real registry without an explicit fake registry, cannot use roots outside its boundary and cannot restore/delete another environment's backups. Real-host cleaning requires explicit confirmation and a permanent (non-temp) backup folder.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full boundary and [docs/HYPERV_VTPM.md](docs/HYPERV_VTPM.md) for the vTPM export details.
 
@@ -63,7 +64,7 @@ Try it with mock data in a temporary data folder:
 By default the app stores data in `%LOCALAPPDATA%\HWIdentitySandbox`:
 
 ```text
-settings.json            Optional settings: backup retention limits and custom game paths
+settings.json            Optional settings: backup retention limits, backup encryption and custom game paths
 profiles\<uuid>.json     Saved profiles (durable)
 profile-backups\<id>.json Automatic checksummed backups of saved profiles before edits, deletion and restores
 session\session.json     Temporary profiles for the running test environment
@@ -141,13 +142,14 @@ Saved-profile edits and deletion are reversible:
 - **Save changes** backs up the current library file before it writes the edited profile.
 - **Delete** backs up the profile before it removes the library copy. Deleting the profile that is open in the workspace also clears the workspace.
 - **Restore last backup** puts the newest backup back into the library. If that profile exists now, the replaced version is backed up first, so the restore can also be undone. If the profile is open in the workspace, the workspace shows the restored version.
-- Backups are stored in `profile-backups\<id>.json`, separate from saved profiles. They are not encrypted and the Cleaner does not scan this folder.
+- Backups are stored in `profile-backups\<id>.json`, separate from saved profiles. They are unencrypted by default; tick **Encrypt new backups with Windows DPAPI** in the backup manager to encrypt new backups for the current Windows user and computer only. The Cleaner does not scan this folder.
 - If a backup cannot be written, the edit save or delete stops and the library file stays unchanged.
 - Unsaved workspace edits do not change the library or create backups until you click Save changes. Reset on a saved profile clears only the workspace and does not change the library.
 - Select **Backups...** to open the backup manager. It lists every backup with profile name, time, reason, size and integrity. Select a backup to **Restore selected** or **Delete selected**, or use **Verify all**. Restore backs up the replaced version first, so the restore can also be undone.
-- Retention limits are shared by saved-profile and Cleaner backups. Defaults are 30 days, 100 backups and 200 MB total. `0` disables one limit. The newest backup is always kept. Limits can be edited in the backup manager or in `settings.json`; expired backups are removed automatically after backup, restore and cleanup, and **Remove expired now** applies limits immediately.
-- Saved-profile backups include a SHA-256 checksum. A restore rejects a checksum mismatch. Backups made by version 1.2.0 have no checksum; they stay readable and show as **Legacy**.
-- `settings.json` also accepts custom game paths: `{"custom_game_paths": {"rust": ["D:\\Games\\Rust"], "robrun": []}}`. Invalid settings fall back to defaults and add a Diagnostics warning. A custom Rust path is used only when it contains `RustClient.exe` or `RustClient_Data`; a custom Robrun path needs a Robrun executable or `_Data` folder and helps detection only.
+- Retention limits are shared by saved-profile and Cleaner backups. Defaults are 30 days, 100 backups and 200 MB total. `0` disables one limit. The newest backup is always kept. Limits can be edited in the backup manager; expired backups are removed automatically after backup, restore and cleanup, and **Remove expired now** applies limits immediately.
+- Saved-profile backups include a SHA-256 checksum. A restore rejects a checksum mismatch. Cleaner backups include a SHA-256 checksum per file; **Backups...** on the Cleaner page shows created date, files, original content size, stored size, integrity and encryption, and restores/deletes/verifies a selected backup. Legacy backups without checksums stay readable and show as **Legacy**.
+- Backup encryption uses Windows DPAPI (same Windows user and computer only) and is optional for new backups. Encrypted backups cannot be opened by another Windows account or computer. Encrypted files are checked for integrity before restore.
+- Custom game folders are added with **Folders...** on the Cleaner page (no manual settings edit). `settings.json` still accepts `custom_game_paths`; invalid settings fall back safely with a Diagnostics warning. A custom Rust path is used only when it contains `RustClient.exe` or `RustClient_Data`; a custom Robrun path needs a Robrun executable or `_Data` folder and helps detection only.
 
 ### Compatibility
 
@@ -239,8 +241,10 @@ packaging/
 src/hw_identity_sandbox/
   cli.py, __main__.py           Argument parsing, GUI launch, headless modes
   service.py                    Application state and workflows
-  settings.py                   Backup retention policy and custom game paths
+  settings.py                   Backup retention policy, encryption flag and custom game paths
   store.py                      Atomic JSON storage, backups, session state, instance lock
+  backup_crypto.py              Optional Windows DPAPI encryption for backups
+  isolation.py                  Fail-closed temporary boundary for fixture cleaners
   models.py                     Profile/TpmConfig models and validation
   generator.py                  Random simulated profile generation
   inventory.py                  Read-only CIM inventory, mock provider
@@ -309,15 +313,15 @@ The workspace root also contains an unrelated `rust-monitor/` folder that was pr
 
 ## Verification status
 
-At version 1.3.0 (2026-12-30):
+At version 1.4.0 (2026-12-30):
 
-- **154 automated tests pass** with mock hardware data, mock game folders and temporary folders (`Ran 154 tests ... OK`). Static check `ruff --select F,E9` passes.
-- Backup management is covered by tests: checksum creation and verification, legacy backups, checksum mismatch rejection, retention by age/count/size, newest-backup protection, automatic pruning after backup and restore, restore ordering under tight limits, selected restore, delete, policy validation and the Backups manager dialog.
-- Build 1.3.0: `scripts\build.ps1` ran all 154 tests and rebuilt `dist\HWIdentitySandbox.exe` (11,073,197 bytes, 10.56 MB, version 1.3.0, unsigned). `--version` returned `Hardware Identity Sandbox 1.3.0`. Headless `--mock-inventory --diagnostics --report-out` returned exit 0 and included `Build mode: frozen executable`, backup policy/storage/integrity lines and vTPM readiness detail.
-- The final executable was inspected in a real window at 1280x860, 100% scaling. The **Backups...** dialog, status line, selection buttons, **Verify all** (`4 verified, 0 legacy, 0 failed`), Saved profiles, Compatibility and Diagnostics pages were checked. The Cleaner fixture run cleaned and restored 2 fixture files (3.0 KB) and removed the restored backup folder.
-- Real read-only scan on this host: detected Rust at `C:\Program Files (x86)\Steam\steamapps\common\Rust` from the uninstall entry, with `output_log.txt` (34 KB) and `temp` downloaded media cache (101 files, 45.2 MB). Robrun LocalLow logs: 2 files (669.8 KB). No real game file was cleaned.
-- Host readiness on the real host: edition `Core`, Hyper-V `NotInstalled`, 9 of 10 required cmdlets missing (`New-SelfSignedCertificate` is present), not ready.
-- Benchmark (4,001 files, median of 3 runs): scan 933.8 ms, clean + backup 1,500.8 ms, restore 1,543.3 ms; scan allocation peak 0.41 MB. Packaged GUI window ready 670.9 ms, GUI peak working set 47.2 MB, headless diagnostics 961.8 ms and 36.5 MB, executable 10.56 MB. Revo Uninstaller was not installed, so no comparison was measured.
+- **176 automated tests pass** with mock hardware data, mock game folders and temporary folders (`Ran 176 tests ... OK`). Static check `ruff --select F,E9` passes.
+- Safety and backup tests cover fail-closed fixture boundaries, the 1.3.0 incident scenario (outside registry path ignored, outside files untouched), env without registry reader rejection, real-host confirmation and temp-backup refusal, cross-environment backup refusal, SHA-256 verification and tamper rejection, optional DPAPI encryption round trips and damaged-payload rejection, legacy size-only backups, extreme retention limits, selected Cleaner backup restore/verify/delete, custom folder picker and scan cancellation.
+- Build 1.4.0: `scripts\build.ps1` ran all 176 tests in 12.391 s and rebuilt `dist\HWIdentitySandbox.exe` (11,111,422 bytes, 10.6 MB, version 1.4.0, unsigned). `--version` returned `Hardware Identity Sandbox 1.4.0`. Headless `--mock-inventory --diagnostics --report-out` returned exit 0 and included `Build mode: frozen executable`, profile/Cleaner backup encryption lines, backup policy/storage/integrity lines, Cleaner fixture-isolation/checksum lines and vTPM readiness detail.
+- The final executable was launched at 1280x860, 100% scaling with mock data and a temporary fixture data folder. Workspace and Cleaner pages were inspected in the real window: Cleaner showed the new Backups... / Folders... buttons, backup summary, scan result and disabled Cancel scan control. The fixture Cleaner backup and custom path entries appeared. The window closed cleanly. The new Cleaner backups, folder picker and saved-profile encryption controls were checked with real-Tk tests and the 150% layout test, not visually in the built window.
+- Cleaner backup restore/SHA-256 and real-host confirmation were exercised on isolated fixtures only. No real game file was cleaned in 1.4.0 development.
+- Host readiness on the real host (unchanged): edition `Core`, Hyper-V `NotInstalled`, 9 of 10 required cmdlets missing (`New-SelfSignedCertificate` is present), not ready.
+- Benchmark (4,001 files, same script as 1.3.0): scan 693.8 ms, clean + backup 2,546.5 ms, restore 3,656.1 ms; scan allocation peak 0.41 MB. Packaged GUI window ready 717.1 ms, GUI peak working set 47.5 MB, headless diagnostics 897.0 ms and 36.7 MB, executable 10.6 MB. Cleanup and restore are slower than 1.3.0 because every backed-up file now gets a SHA-256 checksum read. Revo Uninstaller was not installed, so no comparison was measured.
 - Not verified here: actual Hyper-V VM creation, vTPM enablement inside a guest, Windows 10 or Pro/Enterprise hosts, elevated physical TPM queries, visual inspection above 100% scaling, and non-English Windows. Those need suitable test machines.
 
 Detailed results and a manual verification checklist are in [docs/TESTING.md](docs/TESTING.md).
@@ -326,16 +330,17 @@ Detailed results and a manual verification checklist are in [docs/TESTING.md](do
 
 - Simulated motherboard serial, SMBIOS UUID, storage serials, machine ID and computer name are sandbox/manifest values. They are not injected into the host or into a guest OS. Only static MAC addresses and vTPM are applied by the optional Hyper-V script, and only inside a new VM.
 - The app does not import external profile files. Profiles are created by the generator or edited through name and vTPM controls. Corrupt or hand-modified files that fail validation are quarantined.
-- Saved-profile backups are plain JSON and are not encrypted. Retention limits are applied automatically, but **0** disables a limit and lets backups grow until removed. Resetting a saved profile clears only the workspace; it has no undo because the library copy stays.
+- Saved-profile backups are plain JSON by default. Optional Windows DPAPI encryption (off by default) protects new saved-profile and Cleaner backups for the current Windows user and computer only; there is no passphrase option and no cross-user recovery. Retention limits are applied automatically, but **0** disables a limit and lets backups grow until removed. Resetting a saved profile clears only the workspace; it has no undo because the library copy stays.
 - The app is single-instance per data folder. A second instance pointed at the same folder gets an explanatory error.
 - Hardware inventory needs Windows PowerShell and CIM access. Some firmware values are placeholders or missing; some queries, such as `Win32_Tpm`, may be denied without elevation.
 - The UI was visually reviewed at 100% scaling on a 1280x860 window. A programmatic layout test covers 150% scaling, but higher DPI values were not visually checked.
 - The executable is unsigned and has no installer or auto-update.
 - vTPM provisioning is tailored to Hyper-V. Windows Home has no supported Hyper-V alternative. Other virtualisation products are not implemented; the `TpmConfig.backend` field exists so a future provider can be added.
-- Cleaner cleanup rules are conservative. Custom game folders are configured in `settings.json` and must contain recognizable install markers; there is no folder-picker dialog. Robrun support covers `Robrun`, `Rob Run`, `ROB RUN` and `ROBRUN` folders, uninstall entries and direct logs under `LocalLow\Kefir\ROB RUN`. Only direct logs there are targeted; settings, saves, `Media`, `Sentry` and game install files stay protected. Real Rust/Robrun installations were not cleaned during QA.
+- Cleaner cleanup rules are conservative. Custom game folders are added with **Folders...** and must contain recognizable install markers; Robrun custom paths help detection only. Robrun support covers `Robrun`, `Rob Run`, `ROB RUN` and `ROBRUN` folders, uninstall entries and direct logs under `LocalLow\Kefir\ROB RUN`. Only direct logs there are targeted; settings, saves, `Media`, `Sentry` and game install files stay protected. Real Rust/Robrun installations were not cleaned during QA.
 - Revo Uninstaller is not installed on the development machine. No side-by-side performance or manual-interaction comparison was measured, so no claim is made.
-- Cleaner backups are not encrypted. They are pruned by the shared retention policy; a backup with restore conflicts stays until the user resolves them.
-- Session recovery expires stale temporary profiles and reports notes; it does not resume an interrupted editing session.
+- Cleaner backups are unencrypted by default; optional Windows DPAPI encryption is available. Every new Cleaner backup stores per-file SHA-256 checksums, which adds measurable cleanup/restore time on thousands of files. A backup with restore conflicts stays until the user resolves them. Cancel applies to scans only; cleanup, restore, verify and delete finish their current safe operation.
+- The new Cleaner backups, folder picker and saved-profile encryption controls were exercised by real-Tk tests and programmatic 150% layout checks, not visually inspected in the final built window.
+- Session recovery includes the previous session start time when stale temporary profiles expire and quarantines corrupt files; it does not resume an interrupted editing session.
 
 ## Documentation map
 

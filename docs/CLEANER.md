@@ -1,14 +1,16 @@
 # Game Cleaner
 
-Version 1.3.0, 2026-12-30. The Cleaner is a tab inside Hardware Identity Sandbox. It supports **Rust**, **Robrun (ROB RUN)** and the sandbox's own temporary test data. It does not support Roblox and does not scan the whole disk.
+Version 1.4.0, 2026-12-30. The Cleaner is a tab inside Hardware Identity Sandbox. It supports **Rust**, **Robrun (ROB RUN)** and the sandbox's own temporary test data. It does not support Roblox and does not scan the whole disk.
 
 ## What it does
 
 - Detects Rust and Robrun from known folders and read-only uninstall registry entries.
 - Scans only explicit, allow-listed temp, cache, log and crash-dump folders.
 - Shows a preview with each cleanup item, its file count, recoverable size and location.
-- Cleans with one click after the automatic preview scan. Every file removal is backed up.
-- Restores the latest backup with one click. Existing files are never overwritten. Restored files are checked against the manifest size first.
+- Cleans after the automatic preview scan. Every file removal is backed up with a per-file SHA-256 checksum. Real-host cleanup asks for explicit confirmation showing file count, size and locations.
+- Restores the latest backup with one click, or opens **Backups...** to restore, verify or delete a selected backup. Existing files are never overwritten. Restore checks backed-up size and SHA-256 first.
+- **Folders...** adds or removes custom Rust/Robrun installation folders with a graphical folder picker; no manual `settings.json` edit is needed.
+- **Cancel scan** stops a read-only scan safely. Cleanup, restore, verify and delete finish their current transactional operation.
 - Prunes expired backups automatically under the shared retention policy (default 30 days, 100 backups, 200 MB total).
 - Expires temporary sandbox profiles and removes old quarantined or incomplete sandbox files.
 - Rolls back an interrupted cleanup automatically on the next Cleaner start.
@@ -18,8 +20,8 @@ Version 1.3.0, 2026-12-30. The Cleaner is a tab inside Hardware Identity Sandbox
 
 | Game | Detection sources (read-only) |
 |---|---|
-| Rust | Steam `SteamPath` from `HKCU\Software\Valve\Steam`, `HKLM\SOFTWARE\WOW6432Node\Valve\Steam\InstallPath`, default Steam libraries under `Program Files` / `Program Files (x86)`, `libraryfolders.vdf` in `steamapps` and `config` (`steamapps\common\Rust`), uninstall registry entries named Rust, custom paths from `settings.json` (`custom_game_paths.rust`), and `%LOCALAPPDATA%\Rust` as a data folder. |
-| Robrun (ROB RUN) | Uninstall registry entries whose name contains `robrun`, folders named `Robrun`, `Rob Run`, `ROB RUN` or `ROBRUN` under `%LOCALAPPDATA%\Programs`, `%LOCALAPPDATA%`, `%APPDATA%` and `Program Files`, `%LOCALAPPDATA%\<variant>` data folders, custom paths from `settings.json` (`custom_game_paths.robrun`), and the verified Unity data folder `%USERPROFILE%\AppData\LocalLow\Kefir\ROB RUN` (plus `Robrun`, `Rob Run` and `ROBRUN` product-name variants under `LocalLow\Kefir`). |
+| Rust | Steam `SteamPath` from `HKCU\Software\Valve\Steam`, `HKLM\SOFTWARE\WOW6432Node\Valve\Steam\InstallPath`, default Steam libraries under `Program Files` / `Program Files (x86)`, `libraryfolders.vdf` in `steamapps` and `config` (`steamapps\common\Rust`), uninstall registry entries named Rust, custom paths added with **Folders...** or `settings.json` (`custom_game_paths.rust`), and `%LOCALAPPDATA%\Rust` as a data folder. |
+| Robrun (ROB RUN) | Uninstall registry entries whose name contains `robrun`, folders named `Robrun`, `Rob Run`, `ROB RUN` or `ROBRUN` under `%LOCALAPPDATA%\Programs`, `%LOCALAPPDATA%`, `%APPDATA%` and `Program Files`, `%LOCALAPPDATA%\<variant>` data folders, custom paths added with **Folders...** or `settings.json` (`custom_game_paths.robrun`), and the verified Unity data folder `%USERPROFILE%\AppData\LocalLow\Kefir\ROB RUN` (plus `Robrun`, `Rob Run` and `ROBRUN` product-name variants under `LocalLow\Kefir`). |
 
 Detection runs only when the Cleaner tab opens or Scan now is clicked. `Run checks` on the Compatibility page is unrelated.
 
@@ -86,8 +88,8 @@ Path safety checks run again at cleanup and restore time:
 1. The item's rule ID and root must match a currently approved rule.
 2. Relative paths cannot contain `..`, `.` or be absolute, and must still match the rule's patterns, deny words, depth and minimum age.
 3. Every parent between the root and the file must not be a symlink or junction.
-4. The manifest's original path must stay inside an approved root. Backup paths must be inside the transaction folder and under `files/`.
-5. Restore never overwrites an existing path; conflicting items stay backed up.
+4. The manifest's original path must stay inside an approved root. Backup paths must be inside the transaction folder and under `files/`. In isolated fixture mode, every manifest root and the recorded `isolation_root` must stay inside the current fixture boundary.
+5. Restore never overwrites an existing path; conflicting items stay backed up. Restore verifies size and SHA-256 before writing; damaged backups are refused and kept.
 
 A `needs_attention` transaction keeps its backup and keeps warning on later scans until the user resolves the conflict and removes the folder.
 
@@ -103,11 +105,13 @@ Data layout:
 
 Backup and transaction IDs use a microsecond timestamp plus a random suffix. The manifest parser still accepts the older nested `files\<index>\<relative path>` layout from earlier versions.
 
-- Before any file moves, `manifest.json` is written with `state: "in_progress"`, the approved roots, relative paths, backup paths and sizes.
-- Each file is moved with an atomic same-volume `os.replace`. On a different drive, the file is copied to a `.part` file, renamed into the backup, then the source is removed.
-- After all items are processed, the manifest is switched to `state: "completed"`.
+- Before any file moves, `manifest.json` is written with `state: "in_progress"`, the approved roots, relative paths, backup paths and sizes. New manifests also record `isolation_root` (fixture only), `checksum_algorithm: "sha256"`, `encryption` and `stored_bytes`.
+- Each file gets a SHA-256 of its plaintext content before it is moved or encrypted. Unencrypted files use atomic same-volume `os.replace`; cross-drive copies go to `.part`, rename, then remove the source. Encrypted files are written atomically with `HWIS-ENC1` + Windows DPAPI ciphertext, then the source is removed.
+- After all items are processed, the manifest is switched to `state: "completed"` with the stored items (only files that actually moved), `sha256`, `encrypted`, `backup_size` and totals.
 - If a file is locked or permission is denied, that file is reported as an error and stays in place. Other files are still cleaned.
-- Restore (Restore last backup) checks the backed-up file size against the manifest, then moves files back only if the original path is free. A size mismatch is reported as an error and the file stays backed up. If something already exists at the original path, it is left untouched and reported as a conflict. Remaining backup items stay available for another restore.
+- Restore checks the backed-up file size and SHA-256 (decrypting with DPAPI for encrypted backups), then moves or writes files back only if the original path is free. A mismatch, decryption failure or damaged file is reported as an error and the backup is kept. If something already exists at the original path, it is left untouched and reported as a conflict. Remaining backup items stay available for another restore.
+- **Backups...** lists Created, Game/option, Files, Content size, Stored size, Integrity (`SHA-256` or `Legacy`) and Encrypted; the detail area shows original locations and storage use. Actions are Restore selected, Delete selected, Verify all and Close; `verify_backups()` reads every backup file and validates SHA-256.
+- Optional encryption: enable **Encrypt new backups with Windows DPAPI** in the Saved-profile Backups manager or set `backup_security.encrypt_backups` to `true` in `settings.json`. Backups created afterward are encrypted for the current Windows user and computer only. Older/legacy unencrypted backups remain readable.
 - After a full restore with no errors, the transaction is marked `restored` and its folder is removed, so it no longer appears in the active backup count.
 - Retention: saved-profile and Cleaner backups share the policy in `<data dir>\settings.json` (default 30 days, 100 backups, 200 MB total; `0` disables one limit; the newest backup is always kept). Cleaner backups prune after each completed cleanup, after a full restore with no errors, when the policy changes in the Backups manager and when **Remove expired now** is used. A backup with restore conflicts stays until the conflict is resolved and the folder is removed.
 
@@ -124,14 +128,20 @@ Temporary sandbox profiles are expired without a file backup. They are temporary
 
 ## Automatic and manual input
 
-- Opening the Cleaner tab starts a target scan automatically.
-- All three options are selected by default. One click on **Clean selected** performs the cleanup.
+- Opening the Cleaner tab starts a target scan automatically. **Cancel scan** stops a read-only scan; no files change.
+- All three options are selected by default. One click on **Clean selected** performs cleanup on fixture/isolated runs; real-host runs first open a confirmation dialog listing file count, size and locations.
 - Rust and Robrun are detected automatically; no folder selection is required.
-- Advanced filtering is intentionally small: unchecking an option is the only scan option. Custom install directories are read from `settings.json` under `custom_game_paths.rust` and `custom_game_paths.robrun`; there is no folder-picker dialog. A custom Rust folder is used only when it contains `RustClient.exe` or `RustClient_Data`; a custom Robrun folder must contain a Robrun executable or `_Data` folder and helps detection only. Uninstall entries, Steam registry roots and `libraryfolders.vdf` are used automatically.
+- Advanced filtering is intentionally small: unchecking an option is the only scan option. Custom install directories are added or removed with **Folders...** (or `custom_game_paths` in `settings.json`). A custom Rust folder is used only when it contains `RustClient.exe` or `RustClient_Data`; a custom Robrun folder must contain a Robrun executable or `_Data` folder and helps detection only. Uninstall entries, Steam registry roots and `libraryfolders.vdf` are used automatically.
 
 ## Fixture and QA isolation
 
-`CleanerService(env=...)` overrides folder locations but does **not** disable real registry reads by itself. The constructor rejects that combination unless `registry_reader` is also supplied. Tests, benchmarks and QA scripts must pass an empty or fake `registry_reader` together with a temporary `env` and data folder. Never call `clean()` on a plan made with the real registry outside an explicit user request.
+`CleanerService(env=...)` is **isolated fixture mode**. It requires an explicit `registry_reader` (an empty or fake registry) and computes one narrow boundary with `isolation.py` from the data folder's parent and all environment roots. Broad or mixed roots (for example the system temp root itself, a user profile or two separate temp trees) raise `IsolationError` before the store is created. Rules, detected installs, custom paths, backup folders and restore targets outside the boundary are ignored or refused.
+
+Every isolated manifest records `isolation_root`. A backup copied from another boundary, or a manifest with a root outside the current boundary, is never listed, restored, deleted, pruned or auto-recovered; the folder is kept untouched. This is the regression protection for the 1.3.0 audit incident, where an ad-hoc script used a temporary `env` with the real registry and cleaned 102 real Rust log/cache files into a temporary backup that was then removed. The incident remains disclosed in `docs/QA_REPORT.md`, `docs/AI_HANDOVER.md`, `AGENTS.md` and `CHANGELOG.md`.
+
+Real-host mode (`env=None`, used by the GUI) requires explicit confirmation passed to `clean(..., confirm_real_host=True)` and refuses to clean if the backup folder is inside the system temporary directory. Temporary-directory cleanup therefore cannot delete a backup of real files. Never call `clean()` on a real-registry plan outside an explicit user request.
+
+Tests, benchmarks and audits must pass an empty/fake `registry_reader`, a temporary `env` and a temporary data folder inside the same unique boundary. Never call `clean()`, `restore_backup()` or `delete_backup()` against real information during automated checks.
 
 ## Sandbox integration
 
@@ -145,7 +155,9 @@ Temporary sandbox profiles are expired without a file backup. They are temporary
 - Robrun's layout was verified read-only on one Steam install (`Kefir`, `LocalLow\Kefir\ROB RUN`). From that real layout, only log files directly under `LocalLow\Kefir\ROB RUN` are cleaned. `settings`, `player_prefs`, `Media`, `Sentry`, the install folder and the empty `LocalLow\Unity\Kefir_ROB RUN` folder are not cleaned. Other stores, languages or future game versions may use different paths. Verify read-only before adding rules in `cleaner/detector.py` and fixtures in `tests/test_cleaner.py`.
 - A file opened without delete sharing by another process is reported as an error and remains.
 - Cross-drive cleanup is slower because it copies before removing.
-- Backups are not encrypted. They are stored under the app data folder and can contain deleted temp/log content.
-- Backups are limited by the shared retention policy, but `0` limits can let them grow. Backups with restore conflicts are kept. Restore validates file size against the manifest, not a separate checksum.
-- Rust's verified layout was checked on one Steam install. Other stores, versions or custom launchers may differ; add custom paths in `settings.json` after a read-only check.
+- Backups are unencrypted by default. Optional Windows DPAPI encryption (per-user, per-computer) can protect new backups; there is no passphrase encryption or cross-user recovery. Backups can contain deleted temp/log content.
+- Backups are limited by the shared retention policy, but `0` limits can let them grow. Backups with restore conflicts are kept. New backups verify SHA-256 and size; legacy 1.3.0 backups verify size only and show as Legacy.
+- Per-file SHA-256 adds cleanup and restore time on thousands of files (about 2.5 s clean and 3.7 s restore for 4,001 fixture files on the development host).
+- Scan cancellation is safe and read-only. Cleanup, restore, verify and delete are transactional and finish their current safe operation.
+- Rust's verified layout was checked on one Steam install. Other stores, versions or custom launchers may differ; add custom paths with **Folders...** after a read-only check.
 - Revo Uninstaller is not installed on the QA machine, so no direct comparative benchmark was run.

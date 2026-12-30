@@ -2,6 +2,56 @@
 
 All notable changes to Hardware Identity Sandbox. Version numbers match the application, the executable resource and the documentation.
 
+## 1.4.0 - 2026-12-30
+
+### Safety and test isolation
+
+- Added `isolation.py` with a fail-closed fixture boundary. Any `CleanerService(env=...)` must also pass `registry_reader` and now computes one narrow boundary from the temporary data folder and environment roots. Rules, custom paths, detected installs, backup folders and restore targets outside that boundary are ignored or refused.
+- Fixture backups record their isolation boundary. Backups belonging to another environment, or whose manifest paths leave the boundary, are never listed, restored, pruned or deleted. Legacy fixture backups without the field are accepted only when every root is inside the current boundary.
+- Real-host cleaning now requires explicit confirmation in the UI (`confirm_real_host=True` in the service API). The UI shows file count, size and locations in the confirmation dialog. A real-mode clean is refused when the cleaner backup folder is inside the system temporary folder, so temporary cleanup cannot delete real-file backups.
+- Added regression tests for the 1.3.0 audit incident: a fixture environment plus a registry entry pointing at an outside install produces no candidates and never touches outside files; env without a registry reader and broad/mixed fixture roots fail before the store is created.
+- Preserved the audit-incident disclosure in `docs/QA_REPORT.md`, `docs/AI_HANDOVER.md`, `docs/CLEANER.md`, `AGENTS.md` and this changelog.
+
+### Backup management
+
+- Cleaner backups now store a SHA-256 checksum of every backed-up file (plaintext before optional encryption) and record `checksum_algorithm`, `encryption`, per-item `backup_size`/`sha256` and total `stored_bytes`. Restore and `verify_backups()` check size and SHA-256. Tampered or damaged backups are refused and kept for inspection. Legacy 1.3.0 cleaner backups without checksums remain readable and are labelled legacy.
+- Optional backup encryption with Windows DPAPI (`CryptProtectData`, per-user and per-computer) for new saved-profile and cleaner backups, controlled by `backup_security.encrypt_backups` in `settings.json` or the encryption checkbox in the Backups manager. Encrypted files start with `HWIS-ENC1` and are decrypted only for verified restore/read. Encryption is off by default. Encrypted backups cannot be opened by another Windows account or computer.
+- Cleaner backups dialog (**Backups...** on the Cleaner page) lists creation date, game/option, file count, original content size, stored size, integrity state (SHA-256 or Legacy) and encryption state. The detail area shows original locations and storage use. Actions: Restore selected, Delete selected, Verify all, Close. Selected restore, verify and delete run on a worker thread.
+- Clearer backup errors explain that the backup was kept and suggest the next step when integrity, decryption, file-lock or settings problems occur.
+- Added edge-case tests for extremely restrictive retention limits (tiny age and size, count 1), newest-backup protection, zero limits disabling pruning, and encrypted/tampered/legacy cleaner backups.
+
+### Cleaner and folder picker
+
+- Added **Folders...** on the Cleaner page: a graphical dialog to add Rust or Robrun installation folders with the system folder picker, or remove a saved custom folder without deleting files. Folders are validated before saving (Rust needs `RustClient.exe` or `RustClient_Data`; Robrun needs an executable or `_Data` folder) and must be inside an isolated fixture boundary when the cleaner is isolated.
+- Opening the Cleaner tab still scans automatically. **Cancel scan** stops a read-only scan safely; cleanup and restore keep their atomic rollback/backup guarantees and are not interrupted mid-transaction.
+- Cleanup creates a backup before moving each file; the UI confirmation now lists real locations before a real-host cleanup. Error dialogs for scan, restore and delete now name recovery options.
+
+### Reliability, session recovery and UI
+
+- Session recovery notes now include the previous session start time when stale temporary profiles expire. Corrupt session/profile quarantine, interrupted cleaner rollback and startup notes remain. A session is still not resumed.
+- New cleaner and folder dialogs are DPI-scaled, have minimum sizes, and were added to the 150% programmatic layout test. All cleaner jobs remain off the UI thread; new verify and delete jobs use the same guarded queue.
+- Fixed Tk cleanup and worker-thread rules remain in force. No new blocking Tk calls run from worker threads.
+
+### Performance (same 4,001-file fixture and script as 1.3.0)
+
+- Scan: 693.8 ms (1.3.0: 933.8 ms; allocation peak 0.41 MB unchanged).
+- Cleanup + backup: 2,546.5 ms (1.3.0: 1,500.8 ms). Restore: 3,656.1 ms (1.3.0: 1,543.3 ms). The increase is the mandatory per-file SHA-256 read of all 4,001 backup files, even after reducing restore/verify to one open per file and using `hashlib.file_digest`.
+- Packaged GUI ready 717.1 ms (1.3.0: 670.9 ms), GUI peak 47.5 MB (47.2 MB), headless diagnostics 897.0 ms / 36.7 MB (1.3.0: 961.8 ms / 36.5 MB), executable 10.6 MB (10.56 MB). Timings are machine-specific.
+
+### Tests and documentation
+
+- Test suite grew from 154 to **176 tests**: new `tests/test_safety_backups.py` (19 tests), three new UI smoke tests (cleaner backups dialog metadata/selected restore/verify/delete, folder picker, encryption checkbox), an extended 150% DPI layout check for the new dialogs, and a previous-session-start recovery assertion.
+- Version 1.4.0 is used in `__init__.py`, `pyproject.toml`, `packaging/version_info.txt` and the documentation. Updated README, architecture, Cleaner, testing, QA report, vTPM notes, AGENTS and AI handover.
+
+### Known limits in 1.4.0
+
+- Cleaner backup SHA-256 adds measurable time to cleanup and restore on large file counts (see performance above). It is required for integrity checking and cannot be disabled.
+- Encryption uses Windows DPAPI only. There is no passphrase-based encryption and no cross-user/cross-computer recovery. Encryption is off by default; old unencrypted backups remain readable. The executable is unsigned.
+- A scan can be cancelled. Cleanup, restore, verify and delete finish their current safe operation because they are transactional.
+- The 1.4.0 new dialogs and Cleaner page were exercised by real-Tk tests and the 150% layout check; only the Workspace and Cleaner pages were visually inspected in the final built executable. The new dialogs still need a visual check on a normal desktop.
+- Hyper-V provisioning is still not executed (Windows 11 Home host), and Windows 10, Pro/Enterprise, elevated TPM, ARM64, non-English Windows and visual DPI above 100% remain unverified.
+- Session recovery reports stale-session details and quarantines corrupt files; it does not resume a session.
+
 ## 1.3.0 - 2026-12-30
 
 ### Backup management

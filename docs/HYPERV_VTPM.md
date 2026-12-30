@@ -1,6 +1,6 @@
 # Virtual TPM and Hyper-V export
 
-Version 1.3.0, 2026-12-30. This document covers the vTPM plan, the exported script, its host requirements, and the verification gap on the development machine.
+Version 1.4.0, 2026-12-30. This document covers the vTPM plan, the exported script, its host requirements, and the verification gap on the development machine. Version 1.4.0 did not change provisioning or vTPM logic.
 
 ## What "virtual TPM support" means here
 
