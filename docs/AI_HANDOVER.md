@@ -5,8 +5,8 @@ Version 1.6.0, 2026-12-30. Read this after `AGENTS.md` and before making changes
 ## 1. Current status
 
 - Project is complete for version 1.6.0 and builds a standalone executable.
-- `dist\HWIdentitySandbox.exe` (15,191,821 bytes, 14.5 MB, version 1.6.0, windowed one-file, unsigned) builds successfully with `scripts\build.ps1`; the 1.6.0 build ran 278 tests in 36.589 s.
-- **278 automated tests pass** with mock providers and temporary folders.
+- `dist\HWIdentitySandbox.exe` (15,194,260 bytes, 14.5 MB, version 1.6.0, windowed one-file, unsigned, SHA-256 `f2b439e43d0f82f891d9c9717fe8460806bf0824732d433e62155fce0fa40db7`) builds successfully with `scripts\build.ps1`; the final 1.6.0 build ran 279 tests in 37.222 s. Release archive `dist\HWIdentitySandbox-1.6.0-win64.zip` (14,903,228 bytes, SHA-256 `182967f4c48260e69678e237ba9e1c82e3d050e9f357e492f87cb56a42225deb`).
+- **279 automated tests pass** with mock providers and temporary folders.
 - Shared settings live in `<data_dir>/settings.json`: backup retention (default 30 days / 100 backups / 200 MB, 0 disables one limit, newest always kept), `backup_security.encrypt_backups` (default false) and custom Rust/Robrun paths. Saved-profile and Cleaner backups prune automatically after backup, restore and cleanup.
 - Safety: isolated fixture cleaners compute one narrow fail-closed boundary (`isolation.py`) that must sit inside the system temporary folder; all rules, installs, custom paths, manifests and restore targets must stay inside it. Real-host `clean()` needs explicit confirmation and refuses a backup folder inside the system temp folder. Regressions for the 1.3.0 incident are in `tests/test_safety_backups.py`.
 - Cleaner backups store a per-file SHA-256 (plaintext) plus original/stored sizes, locations, integrity and encryption metadata; restore and `verify_backups()` check size and SHA-256. Legacy 1.3.0 cleaner backups verify by size only and show as Legacy. Optional Windows DPAPI encryption applies to new saved-profile and cleaner backups.
@@ -47,7 +47,7 @@ Version 1.6.0, 2026-12-30. Read this after `AGENTS.md` and before making changes
 | `src/hw_identity_sandbox/provisioning.py` | Bundle manifest, `_PROVISION_TEMPLATE`, README, `export_bundle`. |
 | `src/hw_identity_sandbox/cleaner/` | Game Cleaner package: `detector.py` (targeted detection, marker validation, boundary-filtered allow-listed rules), `models.py` (dataclasses/formatting including integrity report), `service.py` (cancellable scan, SHA-256/optional DPAPI flat backups, restore with size+SHA-256 check, verify/delete/prune with boundary checks, custom path settings, interrupted recovery, report). |
 | `src/hw_identity_sandbox/ui/app.py` | Tkinter window. Thin over the services. Cleaner workers use a queue; they never call Tk from worker threads. Includes saved-profile Backups manager (with encryption checkbox), Cleaner backups dialog and custom-folder dialog. |
-| `tests/` | 278 tests. See `docs/TESTING.md` for the map. |
+| `tests/` | 279 tests. See `docs/TESTING.md` for the map. |
 | `scripts/build.ps1`, `scripts/test.ps1`, `scripts/benchmark.py` | Reproducible build, test and benchmark. |
 | `docs/` | Architecture, vTPM notes, cleaner rules, QA report, testing, handover, benchmark JSON, screenshots. |
 | `packaging/launcher.py` | **Required** PyInstaller entry point (absolute import). |

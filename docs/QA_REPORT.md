@@ -350,7 +350,24 @@ Version 1.6.0 replaces the default tabbed start with a game-first workflow while
 
 - **Theme and assets:** matte black/charcoal palette with muted purple accents and amber warnings in `ui/theme.py`. Bundled abstract cover art in `ui/assets/` packed through `HWIdentitySandbox.spec` datas. The requested mockup and ROB RUN artwork files were not present in the workspace; the covers are original placeholders and are documented as such in README and CHANGELOG.
 - **Flow (`ui/flow.py`):** home game cards with background installation detection; game screen with independent Cleaner and Identity Sandbox cards and explanations; progress screen driven by real backend progress with safe Cancel; result screen with honest status, files, bytes, backup, skipped, warnings and errors; Profiles & Backups page.
-- **Persistent risk acknowledgement:** amber modal warning with the required checkbox text; Continue is disabled until checked; activation from management goes through the same dialog; the warning is modal and cannot be bypassed.
+- **Persistent risk acknowledgement:** amber modal warning with the required checkbox text; Continue is disabled until checked; activation from management, Advanced Workspace save, Saved profiles load and backup restore all go through the same dialog; the warning is modal and cannot be bypassed.
 - **Safety:** cleaner flow checks free disk space before moving files; operations are mutually exclusive; workers never call Tk (main-thread queue polling); all destructive tests use temp fixtures and fake registries.
-- **Tests and build:** 278 tests pass (36.589 s in the final build); ruff F,E9 passes. Packaged exe 15,191,821 bytes (14.5 MB), version 1.6.0, copied outside the project and verified in mock mode.
+- **Tests and build:** 279 tests pass (37.222 s in the final build); ruff F,E9 passes. Packaged exe 15,194,260 bytes (14.5 MB), version 1.6.0, copied outside the project and verified in mock mode. Initial independent audit findings were fixed in section 14.
 - **Limitations:** persistent profiles are simulated app profiles, not real host changes. Real Hyper-V/vTPM execution, real non-fixture cleaning and non-100% DPI by eye remain unverified. The exe is unsigned. GitHub release publication was not possible because no remote or GitHub credentials are available in this workspace.
+
+## 14. Post-implementation audit and fixes (1.6.0)
+
+An independent audit at commit `8e181c9` reviewed the new flow UI, threading, persistent-profile consent, cleaner independence, packaging and documentation. The auditor ran ruff (pass) and the unittest suite (then 278 tests, OK) plus read-only inspection; no cleaner scripts, GUI or exe were run.
+
+Findings fixed before the final build:
+
+1. **Consent bypass through Advanced pages (high):** saving a temporary profile in Workspace, loading a saved profile in Saved profiles and restoring a saved-profile backup (Saved profiles or backup manager) could activate a persistent profile without the warning. All four paths now call `_show_persistent_warning`, and `test_advanced_save_and_load_also_require_persistent_warning` checks the blocked state, Cancel and acknowledged Continue. If a warning is already open, a new request replaces the pending callback and resets the checkbox.
+2. **Literal backslash-n text:** four user-visible error/detail strings in `flow.py` showed `\n`. Fixed.
+3. **Stale result after Close environment:** the Identity result now updates the status to "Environment closed" and adds a warning; details are updated too.
+4. **Game status after custom folder changes:** `_refresh_game_status_after_folders` re-runs read-only detection when folders are added or removed and when the Folders dialog closes.
+5. **Progress screen:** now keeps completed stages (✓), marks the current stage, and shows scan warnings reported by the backend queue. Unused management variables and dead code removed.
+6. **Existing UI tests:** updated to acknowledge the persistent warning where needed (`_maybe_consent` helper); `test_ui_flow.py` now has 10 tests.
+
+Final checks after fixes: **279 tests OK** (`Ran 279 tests in 37.222s`), ruff F,E9 pass, `scripts/build.ps1` exit 0. New exe 15,194,260 bytes, version 1.6.0, SHA-256 `f2b439e43d0f82f891d9c9717fe8460806bf0824732d433e62155fce0fa40db7`. ZIP 14,903,228 bytes, SHA-256 `182967f4c48260e69678e237ba9e1c82e3d050e9f357e492f87cb56a42225deb`. Packaged exe copied to a temp folder outside the project: `--version` printed 1.6.0, headless diagnostics exited 0 with frozen build mode and passphrase backup self-test OK, no leftover process.
+
+Remaining limitations: the attached mockup and ROB RUN artwork were unavailable, so bundled covers are original placeholder art; no GitHub remote or credentials exist, so no push/tag/release was published; real Hyper-V/vTPM runs, real-host cleaner runs and non-100% DPI by eye remain unverified on this Windows 11 Home host.
