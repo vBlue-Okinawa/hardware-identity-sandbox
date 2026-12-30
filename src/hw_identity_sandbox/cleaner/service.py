@@ -751,6 +751,10 @@ class CleanerService:
                         if not stat.S_ISREG(current_stat.st_mode):
                             errors.append(f"Skipped unsafe path: {item['relative']}")
                             continue
+                        # Record the size at move time. A log or cache file can
+                        # grow between scan and clean; the backup must store the
+                        # actual content size so restore and verify still match.
+                        item["size"] = current_stat.st_size
                         destination = txn / Path(PurePosixPath(item["backup"]))
                         if not _is_within(destination, txn):
                             errors.append(f"Skipped unsafe backup path: {item['relative']}")
@@ -998,6 +1002,10 @@ class CleanerService:
                 if in_progress:
                     # An interrupted cleanup lists files it never moved: no backup
                     # exists for them and the original file is still in place.
+                    if source is not None and not os.path.lexists(source):
+                        errors.append(
+                            f"Interrupted recovery could not find the original or backup for '{item.get('relative', '?')}'."
+                        )
                     continue
                 errors.append(
                     f"Backup file for '{item.get('relative', '?')}' is missing; it was not restored and the backup was kept."

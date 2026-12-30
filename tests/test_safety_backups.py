@@ -334,6 +334,22 @@ class BackupIntegrityTests(unittest.TestCase):
         self.assertTrue(record.path.exists())
         self.assertEqual(cleaner.list_backups()[0].backup_id, result.backup_id)
 
+    def test_clean_records_size_of_file_that_grew_after_scan_and_restores(self):
+        path = write(self.temp_rust / "grow.tmp", b"short")
+        cleaner = self.make_cleaner()
+        plan = cleaner.scan()
+        grown = b"short-plus-content-added-before-clean"
+        path.write_bytes(grown)
+        result = cleaner.clean(plan, [GROUP_RUST])
+        self.assertTrue(result.backup_id)
+        self.assertEqual(result.errors, ())
+        record = cleaner.list_backups()[0]
+        self.assertEqual(record.size_bytes, len(grown))
+        self.assertEqual((cleaner.verify_backups().verified, cleaner.verify_backups().failed), (1, 0))
+        restored = cleaner.restore_backup(result.backup_id)
+        self.assertTrue(restored.ok, msg=restored.message)
+        self.assertEqual(path.read_bytes(), grown)
+
     def test_interrupted_cleanup_restores_file_that_grew_after_scan(self):
         cleaner = self.make_cleaner()
         txn_id = "20260101T000000000001-crash001"
