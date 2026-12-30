@@ -21,9 +21,11 @@ This pass keeps the 1.7.0 layout, navigation, black/purple colour scheme, compac
 - **Build and package:** `dist\HWIdentitySandbox.exe` 18,351,376 bytes (17.5 MB), version 1.8.0, SHA-256 `3fcf8f5ac6cd8e3c2ec5d994050a7b138f4c899014e0c3d57f51bf2a48dd0e6b`. Archive `dist\HWIdentitySandbox-1.8.0-win64.zip` 18,058,556 bytes (exe + README.txt), SHA-256 `ca0753866295e6414b86c96af37dde642ecc654d8e1afeed967e3faf87da9692`. `dist\SHA256SUMS.txt` updated; the old 1.7.0 zip was removed.
 - **Packaged verification:** the ZIP passed its integrity test. The extracted executable was run outside the project: `--version` returned `Hardware Identity Sandbox 1.8.0`; `--help` exited 0; headless mock diagnostics exited 0. The PyInstaller archive contains all 30 asset entries. The GUI launched in mock mode; its 1160x740 home window was captured with both bundled card artworks and `v1.8.0`; clicking ROB RUN loaded the bundled banner on the game screen; clicking Identity Sandbox loaded the compact ROB RUN header logo. Rust banner/logo were exercised in source-app captures and unit tests only, not clicked through in the packaged window.
 
-### Distribution
+### Distribution and GitHub publication
 
-- GitHub publication/release was not possible from this workspace: no Git remote is configured and no `gh` CLI or GitHub credentials are available. The verified local artifacts and checksums are in `dist/`.
+- Published on GitHub on 2026-12-30 in the **private** repository [vBlue-Okinawa/hardware-identity-sandbox](https://github.com/vBlue-Okinawa/hardware-identity-sandbox), under the authorised account `vBlue-Okinawa`. The existing history was preserved with no rewrite. Release commit: `b624a3f`; annotated tag: `v1.8.0`; release: [v1.8.0](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases/tag/v1.8.0).
+- Release assets: `HWIdentitySandbox.exe`, `HWIdentitySandbox-1.8.0-win64.zip` and `SHA256SUMS.txt`. GitHub reports SHA-256 digests `sha256:3fcf8f5ac6cd8e3c2ec5d994050a7b138f4c899014e0c3d57f51bf2a48dd0e6b`, `sha256:ca0753866295e6414b86c96af37dde642ecc654d8e1afeed967e3faf87da9692` and `sha256:41954a519e004b0f137ac4d4688c059f729ef2b02c6fee0e1032aaf143008369`. Downloaded release assets passed `sha256sum -c` and matched the local `dist/` files byte-for-byte. `releases/latest` resolves to `v1.8.0` (not draft, not prerelease).
+- The repository is private as confirmed by the user, so downloads need repository access. The GitHub CLI is installed persistently and the workflow is recorded in `AGENTS.md` for future changes.
 
 ## 1.7.0 - 2026-12-30
 

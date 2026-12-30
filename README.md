@@ -36,15 +36,33 @@ The app never edits your host hardware identity. It does not bypass anti-cheat, 
 
 Do not treat the identity profiles as a working spoofing or anti-cheat tool. They are test data and export manifests only.
 
-## Download and launch
+## Repository, releases and download
 
-1. Download `HWIdentitySandbox-1.8.0-win64.zip` from the latest GitHub release (not yet published; see the handover notes).
+- **Repository:** [vBlue-Okinawa/hardware-identity-sandbox](https://github.com/vBlue-Okinawa/hardware-identity-sandbox). It is currently **private**; viewing or downloading requires the owner account or an invitation from the owner.
+- **Latest release:** [releases/latest](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases/latest).
+- **Direct ZIP download (latest release):** [HWIdentitySandbox-1.8.0-win64.zip](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases/latest/download/HWIdentitySandbox-1.8.0-win64.zip).
+- **Direct executable download:** [HWIdentitySandbox.exe](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases/latest/download/HWIdentitySandbox.exe).
+- **Checksums:** [SHA256SUMS.txt](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases/latest/download/SHA256SUMS.txt).
+- **All releases:** [releases](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases).
+
+### Download and launch
+
+1. Download `HWIdentitySandbox-1.8.0-win64.zip` from the latest GitHub release (currently v1.8.0).
 2. Extract the ZIP to any folder (for example `Desktop\HWIdentitySandbox`).
 3. Run `HWIdentitySandbox.exe`.
 
-Windows may show a SmartScreen warning because the executable is **unsigned**. Choose "More info" and "Run anyway" only if you downloaded it from the official release page. No installer, admin rights or separate Python is needed.
+Windows may show a SmartScreen warning because the executable is **unsigned**. Choose "More info" and "Run anyway" only if you downloaded it from the official release page. No installer, admin rights or separate Python is needed. Verify the downloaded ZIP or executable with `certutil -hashfile <file> SHA256` and compare it with the release checksums.
 
-Requirements: Windows 10 or 11 (64-bit), about 100 MB free disk space for the app and its working data, and an internet connection only for downloading. Identity profiles are simulation data only. Real Hyper-V/vTPM provisioning is export-only, unverified and needs a suitable Pro/Enterprise host.
+## System requirements
+
+- Windows 10 or Windows 11, 64-bit (the packaged build is a Windows x64 executable).
+- About 100 MB of free disk space for the application and its working data.
+- No Python installation, separate runtime, installer or administrator rights are needed to run the packaged app.
+- An internet connection is needed only to download the release, not to run the app. The app makes no network calls.
+- The executable is unsigned, so Windows SmartScreen may show a warning.
+- Optional Hyper-V provisioning script export is export-only and unverified. Running such a script separately needs a suitable Hyper-V-capable Windows Pro/Enterprise host and administrator rights.
+
+Identity profiles are simulation data only. They do not create or change a virtual machine, OS isolation or any hardware identity seen by Windows or games.
 
 ## Screenshots
 
@@ -175,9 +193,21 @@ All artwork is local and bundled in `src/hw_identity_sandbox/ui/assets/<game>/` 
 - **Reset app data:** close the app and remove `%LOCALAPPDATA%\HWIdentitySandbox`. This deletes profiles and backups.
 - **Diagnostics:** open **Advanced → Diagnostics** or run `HWIdentitySandbox.exe --diagnostics --report-out report.txt`.
 
+## Known limitations
+
+- **Identity profiles are simulated app data only.** The app does not start a VM, isolate an OS, redirect hardware queries, or change what Windows, games, anti-cheat or other software see. No isolated hardware environment exists in this app.
+- **Hyper-V provisioning script export is export-only and unverified.** It was syntax-checked, not run on a Hyper-V host. It applies only static MAC addresses and optional vTPM to a new empty VM, not the other identifiers inside a guest OS.
+- **Cleaner is verified on isolated fixture files only.** Automated tests never clean real game installations. A real cleanup needs explicit confirmation and a non-temp backup folder.
+- **Official game artwork is not bundled.** Official Kefir (ROB RUN) and Facepunch (Rust) key art is not redistributed because the project has no clear redistribution permission. Bundled scenes and wordmarks are original permitted stand-in artwork; the Rust mark uses a public-domain Wikimedia Commons source. See [Artwork](#artwork).
+- **Rounded borders are drawn by Tk canvas shapes without anti-aliasing.** At close inspection they show slight pixel stepping; geometry and highlights align to the rounded containers.
+- **Some display scales were checked statically only.** Artwork variants exist for 175% and 200%, but visual review covered 100%, 125% and 150% scaling and the minimum 1040x680 window.
+- **Packaged-window visual checks have a scope limit.** The packaged executable was visually checked on the home screen, the ROB RUN game screen and the identity choice screen. Rust banner/logo and the other screens are covered by unit tests and source-app captures.
+- **The executable is unsigned.** SmartScreen may warn; verify the SHA-256 from the release.
+- **The repository is private at present.** Release downloads work only for the owner or invited collaborators. If the repository is made public later, the same release links work for everyone.
+
 ## Report a bug
 
-Open an issue on the GitHub repository with: app version (from `HWIdentitySandbox.exe --version`), Windows version, steps to reproduce, what you expected and what happened, and the diagnostic report if possible. Do not attach raw hardware identifier dumps or personal files.
+Open an issue on the [GitHub issue tracker](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/issues) with: app version (from `HWIdentitySandbox.exe --version`), Windows version, steps to reproduce, what you expected and what happened, and the diagnostic report if possible. Do not attach raw hardware identifier dumps or personal files.
 
 ## Lifecycle verification
 
@@ -202,10 +232,13 @@ Visual QA for 1.8.0 used the actual Tk app in mock mode with fixture data (devel
 
 The packaged 1.8.0 executable and ZIP were copied outside the project folder and verified. The ZIP test passed and contains `HWIdentitySandbox.exe` plus `README.txt`. PyInstaller archive listing shows all 30 artwork entries (15 ROB RUN, 15 Rust). `--version` returned `Hardware Identity Sandbox 1.8.0`; `--help` exited 0; headless `--mock-inventory --diagnostics --report-out` exited 0. The GUI launched in mock mode from the extracted ZIP, and its 1160x740 home window was captured from outside the process with both bundled card artworks and the `v1.8.0` footer. Clicking the ROB RUN card in the packaged window loaded the bundled ROB RUN banner and game screen; clicking Identity Sandbox loaded the compact ROB RUN logo in the title. The Rust banner and compact logos are covered by unit tests and source-app captures; they were not clicked through in the packaged window. Build: `dist\HWIdentitySandbox.exe` 18,351,376 bytes (17.5 MB), SHA-256 `3fcf8f5ac6cd8e3c2ec5d994050a7b138f4c899014e0c3d57f51bf2a48dd0e6b`. Archive: `dist\HWIdentitySandbox-1.8.0-win64.zip` 18,058,556 bytes (17.2 MB), SHA-256 `ca0753866295e6414b86c96af37dde642ecc654d8e1afeed967e3faf87da9692`. `dist\SHA256SUMS.txt` lists both hashes.
 
-Limits: official Kefir and Facepunch artwork is not redistributed; original artwork is used and disclosed above. Tk canvas shapes are not anti-aliased, so rounded borders show slight pixel stepping at close inspection; geometry and highlights align to the rounded containers. 175% and 200% variants exist and pass static checks, but were not inspected visually. Real Hyper-V/vTPM execution, a real isolated identity environment, real non-fixture cleaning, manual taskbar minimize/restore by hand and packaged-exe interaction beyond home, ROB RUN game and identity screens are not verified here. GitHub publication was not possible because no remote or GitHub credentials exist in this workspace. See [docs/LIFECYCLE_VERIFICATION.md](docs/LIFECYCLE_VERIFICATION.md), [docs/TESTING.md](docs/TESTING.md) and [docs/QA_REPORT.md](docs/QA_REPORT.md).
+Publication: version 1.8.0 is published on GitHub as commit `b624a3f`, annotated tag `v1.8.0`, and release `v1.8.0` in the private repository [vBlue-Okinawa/hardware-identity-sandbox](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases/tag/v1.8.0). The release assets `HWIdentitySandbox.exe`, `HWIdentitySandbox-1.8.0-win64.zip` and `SHA256SUMS.txt` were downloaded again from GitHub, their checksums passed `sha256sum -c`, and all three files matched the local `dist/` copies byte-for-byte. The `releases/latest` endpoint resolves to `v1.8.0`, which is neither draft nor prerelease.
+
+Limits: official Kefir and Facepunch artwork is not redistributed; original artwork is used and disclosed above. Tk canvas shapes are not anti-aliased, so rounded borders show slight pixel stepping at close inspection; geometry and highlights align to the rounded containers. 175% and 200% variants exist and pass static checks, but were not inspected visually. Real Hyper-V/vTPM execution, a real isolated identity environment, real non-fixture cleaning, manual taskbar minimize/restore by hand and packaged-exe interaction beyond home, ROB RUN game and identity screens are not verified here. See [docs/LIFECYCLE_VERIFICATION.md](docs/LIFECYCLE_VERIFICATION.md), [docs/TESTING.md](docs/TESTING.md) and [docs/QA_REPORT.md](docs/QA_REPORT.md).
 
 ## Documentation
 
+- [Releases](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases) - downloadable builds and checksums.
 - [CHANGELOG.md](CHANGELOG.md) - version history.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - structure and data flow.
 - [docs/TESTING.md](docs/TESTING.md) - test map and results.
