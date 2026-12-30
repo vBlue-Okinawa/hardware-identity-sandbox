@@ -30,7 +30,7 @@ All notable changes to Hardware Identity Sandbox. Version numbers match the appl
 
 ### Tests, build and documentation
 
-- Test suite grew from 182 to **267 tests**: `tests/test_passphrase_recovery.py` (26), `tests/test_install_compatibility.py` (20), `tests/test_hyperv_mock.py` (36), `tests/test_cleaner.py` mock fixture tests (2), and one new UI passphrase test. Final build after audit fixes: `scripts\build.ps1` ran all 267 tests in 27.346 s and built `dist\HWIdentitySandbox.exe` (14,995,414 bytes, 14.3 MB, version 1.5.0, unsigned).
+- Test suite grew from 182 to **269 tests**: `tests/test_passphrase_recovery.py` (26), `tests/test_install_compatibility.py` (20), `tests/test_hyperv_mock.py` (36), `tests/test_cleaner.py` mock fixture tests (2), and one new UI passphrase test. Final build after audit fixes: `scripts\build.ps1` ran all 269 tests in 29.676 s and built `dist\HWIdentitySandbox.exe` (14,996,682 bytes, 14.3 MB, version 1.5.0, unsigned).
 - `--version` returns `Hardware Identity Sandbox 1.5.0`. Headless `--mock-inventory --diagnostics --report-out` exits 0 and includes `Passphrase backup encryption: available (self-test ok)`, `Backup encryption: off; passphrase encryption: available; checksum: SHA-256` and the vTPM readiness detail. `ruff --select F,E9` passes.
 - New `docs/SIGNING.md` records signing options (SignPath Foundation, Certum OSS, Azure Trusted Signing, Store/MSIX) and states that the build is still unsigned.
 

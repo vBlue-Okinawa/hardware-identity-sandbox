@@ -13,6 +13,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from hw_identity_sandbox import backup_crypto
 from hw_identity_sandbox.cleaner import (
@@ -610,6 +611,65 @@ class InterruptedPassphraseCleanupTests(_FixtureCase):
 
     def test_interrupted_passphrase_cleanup_without_journal_is_still_restorable(self):
         self._assert_recovered(with_journal=False)
+
+    def test_real_stop_during_passphrase_clean_promotes_journaled_files(self):
+        """Stop clean() with KeyboardInterrupt mid-loop, as a hard stop would."""
+        first = write(self.temp_rust / "z0.tmp", b"first-moved-content")
+        second = write(self.temp_rust / "z1.tmp", b"second-not-moved")
+        cleaner = self.make_cleaner()
+        plan = cleaner.scan()
+        real_replace = os.replace
+        calls = {"count": 0}
+
+        def replace_then_interrupt(src, dst):
+            if "transactions" in str(dst) and ".part" not in str(dst) and Path(dst).name != "manifest.json":
+                calls["count"] += 1
+                if calls["count"] == 2:
+                    raise KeyboardInterrupt("Simulated forced stop")
+            return real_replace(src, dst)
+
+        with patch("hw_identity_sandbox.cleaner.service.os.replace", side_effect=replace_then_interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                cleaner.clean(plan, [GROUP_RUST], passphrase="crash-pass-77")
+        self.assertFalse(first.exists())
+        self.assertEqual(second.read_bytes(), b"second-not-moved")
+        transactions = [p for p in cleaner.transactions_dir.iterdir() if p.is_dir()]
+        self.assertEqual(len(transactions), 1)
+        self.assertTrue((transactions[0] / "journal.jsonl").is_file())
+
+        recovered = self.make_cleaner()
+        records = recovered.list_backups()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].file_count, 1)
+        self.assertEqual(records[0].encryption, "passphrase")
+        report = recovered.verify_backups(passphrase="crash-pass-77")
+        self.assertEqual((report.verified, report.legacy, report.failed), (1, 0, 0), report.issues)
+        done = recovered.restore_backup(records[0].backup_id, passphrase="crash-pass-77")
+        self.assertTrue(done.ok, msg=done.message)
+        self.assertEqual(first.read_bytes(), b"first-moved-content")
+        self.assertEqual(second.read_bytes(), b"second-not-moved")
+        self.assertEqual(recovered.list_backups(), [])
+
+    def test_promotion_ignores_corrupt_journal_value_types(self):
+        txn_id = self._prepare(with_journal=True)
+        cleaner = self.make_cleaner()
+        txn = cleaner.transactions_dir / txn_id
+        manifest_path = txn / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["state"] = "in_progress"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        (txn / "journal.jsonl").write_text(
+            json.dumps({"backup": "files/00000-m0.tmp", "size": "huge", "backup_size": None, "sha256": 5}) + "\n"
+            + json.dumps({"backup": "files/00001-m1.tmp", "size": True}) + "\n",
+            encoding="utf-8",
+        )
+        recovered = self.make_cleaner()
+        records = recovered.list_backups()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].file_count, 1)
+        done = recovered.restore_backup(records[0].backup_id, passphrase="recover-pass-9")
+        self.assertTrue(done.ok, msg=done.message)
+        self.assertEqual((self.temp_rust / "m0.tmp").read_bytes(), b"moved-encrypted-content")
 
 
 class EncryptedEmptyFileTests(_FixtureCase):

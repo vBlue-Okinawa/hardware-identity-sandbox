@@ -1508,17 +1508,28 @@ class CleanerService:
             merged = dict(item)
             entry = journal.get(str(backup_rel))
             if entry is not None:
-                for key in ("size", "sha256", "encrypted", "backup_size", "group", "rule_id", "title"):
-                    if key in entry:
-                        merged[key] = entry[key]
+                for key in ("size", "backup_size"):
+                    value = entry.get(key)
+                    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                        merged[key] = value
+                for key in ("group", "rule_id", "title"):
+                    value = entry.get(key)
+                    if isinstance(value, str):
+                        merged[key] = value
+                sha = entry.get("sha256")
+                if isinstance(sha, str) and len(sha) == 64:
+                    merged["sha256"] = sha
             sha = merged.get("sha256")
             if not isinstance(sha, str) or len(sha) != 64:
                 merged.pop("sha256", None)
+            size = merged.get("size")
+            if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+                merged.pop("size", None)
             merged["encrypted"] = True
             try:
                 merged["backup_size"] = backup.stat().st_size
             except OSError:
-                pass
+                merged.pop("backup_size", None)
             promoted.append(merged)
         if problems:
             manifest["state"] = "needs_attention"
@@ -1545,11 +1556,17 @@ class CleanerService:
                     f"Recovered an interrupted cleanup ({txn.name}): no files had moved and the empty transaction was removed."
                 )
             return messages, warnings
+        def _safe_count(item: dict, key: str) -> int:
+            value = item.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                return value
+            return 0
+
         manifest["state"] = "completed"
         manifest["items"] = promoted
         manifest["moved_files"] = len(promoted)
-        manifest["removed_bytes"] = sum(int(item.get("size", 0) or 0) for item in promoted)
-        manifest["stored_bytes"] = sum(int(item.get("backup_size", 0) or 0) for item in promoted)
+        manifest["removed_bytes"] = sum(_safe_count(item, "size") for item in promoted)
+        manifest["stored_bytes"] = sum(_safe_count(item, "backup_size") for item in promoted)
         manifest["completed_at"] = utc_now()
         manifest["recovered_after_interrupt"] = True
         try:

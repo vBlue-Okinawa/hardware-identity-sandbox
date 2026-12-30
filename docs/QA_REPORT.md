@@ -1,6 +1,6 @@
 # Development, Testing and Quality Report
 
-Version 1.5.0 (follow-up to the 1.4.0, 1.3.0 and 1.2.0 reports below), 2026-12-30. Development host: Windows 11 Home (build 26300), AMD64, Python 3.12.10. All automated tests used temporary directories and fixtures; no real game installation or personal file was cleaned in 1.4.0 development. Sections 1-9 record the history of versions up to 1.2.0; section 10 records version 1.3.0, including its real-file deletion incident; section 11 records version 1.4.0; section 12 records version 1.5.0.
+Version 1.5.0 (follow-up to the 1.4.0, 1.3.0 and 1.2.0 reports below), 2026-12-30. Development host: Windows 11 Home (build 26300), AMD64, Python 3.12.10. All automated tests used temporary directories and fixtures; no real game installation or personal file was cleaned in 1.5.0 development. Sections 1-9 record the history of versions up to 1.2.0; section 10 records version 1.3.0, including its real-file deletion incident; section 11 records version 1.4.0; section 12 records version 1.5.0.
 
 > **Audit incident disclosure (1.3.0, still relevant):** during the independent 1.3.0 audit, an ad-hoc script used a temporary cleaner environment without a fake registry reader. It found the real Rust install and moved 102 real allow-listed log/media files into a temporary backup folder that was deleted on exit. Those files are not recoverable. Section 10 has the full disclosure. Version 1.4.0 adds fail-closed boundaries and regression tests; see section 11.
 
@@ -287,7 +287,7 @@ Version 1.5.0 adds portable passphrase backups, safe cancellation with restore c
 
 ### Tests, build and visual review
 
-- Full suite: **267 tests**, `OK` (`Ran 267 tests in 27.346s`). `ruff check src tests --select F,E9` passed. Final build after audit fixes: `scripts\build.ps1` ran all 267 tests and built `dist\HWIdentitySandbox.exe` (14,995,414 bytes, 14.3 MB, version 1.5.0, unsigned).
+- Full suite: **269 tests**, `OK` (`Ran 269 tests in 29.676s`). `ruff check src tests --select F,E9` passed. Final build after audit fixes: `scripts\build.ps1` ran all 269 tests and built `dist\HWIdentitySandbox.exe` (14,996,682 bytes, 14.3 MB, version 1.5.0, unsigned).
 - `--version` returned `Hardware Identity Sandbox 1.5.0`. Headless `--mock-inventory --diagnostics --report-out` with a temporary data folder exited 0 and included `Build mode: frozen executable`, `Passphrase backup encryption: available (self-test ok)`, `Backup encryption: off; passphrase encryption: available; checksum: SHA-256` and the vTPM readiness detail. Logs and reports contained no raw physical identifiers.
 - **Packaged 1.5.0 visual review (100% scaling, 1920x1080 display, temp data folders only):**
   - Mock inventory: Workspace page; generated a temporary profile; saved and edited a saved profile; Saved profiles and **Backups...** dialog showed one backup and `Integrity check: 1 verified, 0 legacy, 0 failed (1.1 KB)`.
@@ -304,7 +304,7 @@ Version 1.5.0 adds portable passphrase backups, safe cancellation with restore c
 
 | Measurement | 1.2.0 | 1.3.0 | 1.4.0 | 1.5.0 | Note |
 |---|---:|---:|---:|---:|---|
-| Executable size | 10.75 MB | 10.56 MB | 10.6 MB | 14.3 MB | `cryptography` bundled; 14,995,414 bytes |
+| Executable size | 10.75 MB | 10.56 MB | 10.6 MB | 14.3 MB | `cryptography` bundled; 14,996,682 bytes |
 | Cleaner scan | 914 ms | 933.8 ms | 693.8 ms | 709.1 ms | within run noise of 1.4.0 |
 | Cleanup + backup | 1,740 ms | 1,500.8 ms | 2,546.5 ms | 3,335.8 ms | per-file SHA-256 + per-file journal write |
 | Restore | 1,850 ms | 1,543.3 ms | 3,656.1 ms | 4,155.1 ms | per-file SHA-256 verification |
@@ -340,4 +340,6 @@ Defects fixed after the audit:
 - **Startup regression:** diagnostics now render only on the Diagnostics page, removing the startup `cryptography` import (GUI ready 1,023.5 -> 666.6 ms, GUI peak 82.6 -> 44.3 MB).
 - **Docs:** corrected the claim that the real-host Clean confirmation was inspected in the packaged app; the native dialog inspected there was Restore. Removed the unused `_MAX_PAYLOAD_BYTES` constant.
 
-Audit findings left open and documented above: per-file scrypt derivation cost, whole-file memory use, single-passphrase Verify all, restore crash window after writing the destination, duplicated backup-file crypto paths across preflight/restore/verify, and large-module structure (`service.py`, `ui/app.py`). A follow-up regression audit ran after these fixes (see below).
+Audit findings left open and documented above: per-file scrypt derivation cost, whole-file memory use, single-passphrase Verify all, restore crash window after writing the destination, duplicated backup-file crypto paths across preflight/restore/verify, and large-module structure (`service.py`, `ui/app.py`).
+
+Follow-up regression audit at `24d4d1a` (ruff passed; 267 tests OK in 28.443 s): scores SPEC 7/10, DESIGN 4/10, CORRECTNESS 6/10, QUALITY 5/10. It verified the fixes above and reported two new small gaps, both fixed in the final commit: journal values were merged without type checks (a corrupt journal could stop startup), and the interrupted-cleanup test did not simulate a real mid-clean stop. `_promote_interrupted_passphrase_locked` now accepts only valid integer sizes and 64-character SHA-256 strings and clamps totals; two tests were added: a real `KeyboardInterrupt` stop during a passphrase clean (journal written by `clean()`, then promoted, verified and restored) and a corrupt journal value test. Final test count is 269. The audit's remaining suggestions (one shared backup-file inspection helper and one scrypt key per backup) were left open and are recorded in the remaining limits above.
