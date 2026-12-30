@@ -170,8 +170,18 @@ class WindowsRegistryReader:
         return entries
 
 
-def _normal_game_name(value: str) -> str:
+def _normal_game_name(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
     return re.sub(r"[^a-z0-9]+", "", value.lower())
+
+
+def _entry_text(entry: object, key: str) -> str:
+    """Read one registry-like entry field, ignoring non-dict entries and non-string values."""
+    if not isinstance(entry, dict):
+        return ""
+    value = entry.get(key)
+    return value if isinstance(value, str) else ""
 
 
 def _existing_dir(path: Path) -> bool:
@@ -276,7 +286,9 @@ def _read_steam_libraries(
     return libraries
 
 
-def _clean_location(value: str) -> str:
+def _clean_location(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
     return value.strip().strip('"').strip()
 
 
@@ -289,7 +301,10 @@ def detect_installations(
     isolation_root: Path | None = None,
 ) -> tuple[DetectedInstallation, ...]:
     """Detect Rust and Robrun from known folders, uninstall entries and custom paths."""
-    entries = registry_entries if registry_entries is not None else WindowsRegistryReader().read_uninstall_entries()
+    raw_entries = registry_entries if registry_entries is not None else WindowsRegistryReader().read_uninstall_entries()
+    # A custom or damaged provider can return non-dict entries or non-string
+    # values. Ignore those fields instead of failing the whole detection.
+    entries = [entry for entry in (raw_entries or []) if isinstance(entry, dict)]
     custom = custom_paths or {}
 
     def in_boundary(path: Path) -> bool:
@@ -311,9 +326,9 @@ def detect_installations(
     for library in _read_steam_libraries(env, steam_roots, isolation_root):
         add_rust_install(library / "steamapps" / "common" / "Rust", "Steam library")
     for entry in entries:
-        if _normal_game_name(entry.get("displayname", "")) != "rust":
+        if _normal_game_name(_entry_text(entry, "displayname")) != "rust":
             continue
-        location = _clean_location(entry.get("installlocation", ""))
+        location = _clean_location(_entry_text(entry, "installlocation"))
         if location:
             add_rust_install(Path(location), "Uninstall entry")
     for path in custom.get(GROUP_RUST, ()):
@@ -352,9 +367,9 @@ def detect_installations(
             robrun_basis.append(basis)
 
     for entry in entries:
-        if "robrun" not in _normal_game_name(entry.get("displayname", "")):
+        if "robrun" not in _normal_game_name(_entry_text(entry, "displayname")):
             continue
-        location = _clean_location(entry.get("installlocation", ""))
+        location = _clean_location(_entry_text(entry, "installlocation"))
         if location:
             add_robrun_install(Path(location), "Uninstall entry")
     for path in custom.get(GROUP_ROBRUN, ()):
@@ -619,6 +634,8 @@ def build_installations(
             env, entries, steam_roots=steam_roots, custom_paths=custom_paths, isolation_root=isolation_root
         )
     except Exception:
+        # Retry with no uninstall entries so one bad provider record cannot
+        # break the whole scan; folder-based detection still runs.
         return detect_installations(
-            env, entries, steam_roots=steam_roots, custom_paths=custom_paths, isolation_root=isolation_root
+            env, [], steam_roots=steam_roots, custom_paths=custom_paths, isolation_root=isolation_root
         )

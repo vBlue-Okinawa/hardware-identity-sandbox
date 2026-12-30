@@ -296,6 +296,12 @@ def vtpm_readiness_reason(host: HostCapabilities) -> str:
             "run the exported script on a Pro, Enterprise, Education, or Server host. "
             "There is no supported Hyper-V alternative on Windows Home."
         )
+    if host.edition_supports_hyperv is None:
+        return (
+            "The Windows edition could not be confirmed as supporting Hyper-V "
+            f"(edition: {host.edition_id or 'unknown'}). The vTPM plan stays in the profile and export; "
+            "run the exported script on a Pro, Enterprise, Education, or Server host."
+        )
     if not host.hyperv_installed:
         return (
             "Hyper-V is not installed on this host. The vTPM plan stays in the profile and export; "

@@ -33,7 +33,7 @@ class CleanerError(SandboxError):
 
 
 class CleanerCancelled(CleanerError):
-    """A safe, read-only cleaner scan was cancelled before changing anything."""
+    """A cleaner operation was cancelled safely (read-only scan/verify, rollback, or restore stop)."""
 
 
 @dataclass(frozen=True)
@@ -150,6 +150,7 @@ class BackupRecord:
     verified: bool = False
     encrypted: bool = False
     locations: tuple[str, ...] = ()
+    encryption: str = "none"
 
 
 @dataclass(frozen=True)
@@ -162,10 +163,11 @@ class CleanerBackupIntegrityReport:
     total_files: int
     total_bytes: int
     issues: tuple[str, ...] = ()
+    locked: int = 0
 
     @property
     def total(self) -> int:
-        return self.verified + self.legacy + self.failed
+        return self.verified + self.legacy + self.failed + self.locked
 
 
 @dataclass(frozen=True)
@@ -177,6 +179,7 @@ class RestoreResult:
     conflicts: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
     message: str = ""
+    cancelled: bool = False
 
     @property
     def ok(self) -> bool:

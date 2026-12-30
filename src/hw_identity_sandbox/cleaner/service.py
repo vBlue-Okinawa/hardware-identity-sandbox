@@ -25,11 +25,17 @@ from pathlib import Path, PurePosixPath
 from .. import APP_NAME, __version__
 from ..backup_crypto import (
     MAGIC as ENCRYPTED_MAGIC,
+    PASSPHRASE_MAGIC,
     BackupCryptoError,
     encryption_available,
     is_encrypted,
+    is_passphrase_encrypted,
+    passphrase_encryption_available,
     protect_bytes,
+    protect_bytes_with_passphrase,
     unprotect_bytes,
+    unprotect_bytes_with_passphrase,
+    validate_passphrase_for_creation,
 )
 from ..isolation import (
     compute_isolation_root,
@@ -124,9 +130,39 @@ def _is_within(child: Path, parent: Path) -> bool:
         return False
 
 
-def _check_cancel(cancel_event: threading.Event | None) -> None:
+class _CleanCancelled(Exception):
+    """Internal signal: stop a cleanup and roll back moved files."""
+
+
+def _check_cancel(
+    cancel_event: threading.Event | None,
+    message: str = "Cleaner scan was cancelled. No files were changed.",
+) -> None:
     if cancel_event is not None and cancel_event.is_set():
-        raise CleanerCancelled("Cleaner scan was cancelled. No files were changed.")
+        raise CleanerCancelled(message)
+
+
+def _clean_encryption_mode(passphrase: str | None, encrypt_setting: bool) -> str:
+    """Choose and validate the backup encryption mode before any file moves."""
+    if passphrase is not None and passphrase != "":
+        if not passphrase_encryption_available():
+            raise CleanerError(
+                "Passphrase backup encryption is not available on this system "
+                "(the cryptography package is missing). No files were changed."
+            )
+        try:
+            validate_passphrase_for_creation(passphrase)
+        except BackupCryptoError as exc:
+            raise CleanerError(str(exc)) from exc
+        return "passphrase"
+    if encrypt_setting:
+        if not encryption_available():
+            raise CleanerError(
+                "Backup encryption is enabled in settings, but Windows DPAPI is not available. "
+                "Turn off backup encryption in Backups, or run on Windows, before cleaning."
+            )
+        return "dpapi"
+    return "none"
 
 
 def _sha256_file(path: Path) -> str:
@@ -597,8 +633,17 @@ class CleanerService:
         *,
         progress: Callable[[str, int, int], None] | None = None,
         confirm_real_host: bool = False,
+        cancel_event: threading.Event | None = None,
+        passphrase: str | None = None,
     ) -> CleanupResult:
-        """Clean selected groups from a preview plan. All file removals are backed up."""
+        """Clean selected groups from a preview plan. All file removals are backed up.
+
+        Cancellation is transactional: when ``cancel_event`` is set before a file
+        is moved, nothing changes; when it is set between moves, every file
+        already moved is restored to its original location and the incomplete
+        backup folder is removed. ``passphrase`` (optional) encrypts the new
+        backup with portable AES-256-GCM instead of the DPAPI setting.
+        """
         with self._lock:
             if plan is None:
                 raise CleanerError("Run a scan before cleaning.")
@@ -616,14 +661,11 @@ class CleanerService:
                     "Temporary cleanup could delete the backups. "
                     "Use a permanent data folder before cleaning real installations."
                 )
+            _check_cancel(cancel_event, "Cleanup was cancelled before any file was changed. No files were moved.")
             settings, settings_warnings = load_settings(self.data_dir)
             self._settings_warnings = list(settings_warnings)
-            encrypt_backups = bool(settings.encrypt_backups)
-            if encrypt_backups and not encryption_available():
-                raise CleanerError(
-                    "Backup encryption is enabled in settings, but Windows DPAPI is not available. "
-                    "Turn off backup encryption in Backups, or run on Windows, before cleaning."
-                )
+            encryption_mode = _clean_encryption_mode(passphrase, bool(settings.encrypt_backups))
+            use_encryption = encryption_mode != "none"
             started_at = utc_now()
             started = time.perf_counter()
             errors: list[str] = []
@@ -718,7 +760,7 @@ class CleanerService:
                     "state": "in_progress",
                     "groups": list(wanted),
                     "isolation_root": str(self.isolation_root) if self.isolation_root else None,
-                    "encryption": "dpapi" if encrypt_backups else "none",
+                    "encryption": encryption_mode,
                     "checksum_algorithm": "sha256",
                     "items": items,
                     "moved_files": 0,
@@ -736,6 +778,8 @@ class CleanerService:
                 stored_bytes = 0
                 try:
                     for index, item in enumerate(items):
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise _CleanCancelled()
                         if progress is not None:
                             progress("cleaning", index, total)
                         root = Path(item["root"])
@@ -761,10 +805,14 @@ class CleanerService:
                             continue
                         temp_path = destination.with_name(destination.name + ".part")
                         try:
-                            if encrypt_backups:
+                            if use_encryption:
                                 data = source.read_bytes()
                                 digest = hashlib.sha256(data).hexdigest()
-                                protected = protect_bytes(data)
+                                if encryption_mode == "passphrase":
+                                    assert passphrase is not None
+                                    protected = protect_bytes_with_passphrase(data, passphrase)
+                                else:
+                                    protected = protect_bytes(data)
                                 with open(temp_path, "wb") as handle:
                                     handle.write(protected)
                                     handle.flush()
@@ -833,11 +881,40 @@ class CleanerService:
                     pruned = self.prune_backups() if backup_id else 0
                     if pruned:
                         self._log("info", "Removed %d expired cleaner backup(s) after cleanup.", pruned)
+                except _CleanCancelled:
+                    # Cancellation between files is transactional: put every
+                    # moved file back, then remove the empty transaction folder.
+                    restored, _bytes, conflicts, restore_errors, _interrupted = self._restore_items(
+                        txn, items, approved, in_progress=True, passphrase=passphrase
+                    )
+                    if not conflicts and not restore_errors:
+                        shutil.rmtree(txn, ignore_errors=True)
+                        self._log("info", "Cleanup cancelled; restored %d file(s).", restored)
+                        raise CleanerCancelled(
+                            f"Cleanup was cancelled. {restored} file(s) were restored to their original locations."
+                        )
+                    try:
+                        manifest["state"] = "needs_attention"
+                        manifest["recovery_errors"] = (restore_errors + conflicts)[:20]
+                        atomic_write_json(manifest_path, manifest)
+                    except Exception:
+                        pass
+                    self._log(
+                        "error",
+                        "Cleanup cancelled but %d conflict(s) and %d error(s) occurred during rollback.",
+                        len(conflicts),
+                        len(restore_errors),
+                    )
+                    raise CleanerCancelled(
+                        f"Cleanup was cancelled. {restored} file(s) were restored, "
+                        f"but {len(conflicts)} conflict(s) and {len(restore_errors)} error(s) occurred. "
+                        "The backup was kept; resolve the conflicts and restore it from Backups."
+                    )
                 except Exception as exc:
                     # Unexpected failure: roll back now. If this process dies,
                     # the in_progress manifest is rolled back on next start.
-                    restored, _bytes, conflicts, restore_errors = self._restore_items(
-                        txn, items, approved, in_progress=True
+                    restored, _bytes, conflicts, restore_errors, _interrupted = self._restore_items(
+                        txn, items, approved, in_progress=True, passphrase=passphrase
                     )
                     if not conflicts and not restore_errors:
                         shutil.rmtree(txn, ignore_errors=True)
@@ -979,14 +1056,22 @@ class CleanerService:
         approved: set[str],
         *,
         in_progress: bool = False,
-    ) -> tuple[int, int, list[str], list[str]]:
+        passphrase: str | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[int, int, list[str], list[str], bool]:
         restored = 0
         restored_bytes = 0
         conflicts: list[str] = []
         errors: list[str] = []
+        cancelled = False
         link_cache: dict[str, bool] = {}
         ensured_dirs: set[str] = set()
         for item in items:
+            if cancel_event is not None and cancel_event.is_set():
+                # Stop between files only: every finished file is consistent and
+                # the backup keeps all files that were not restored yet.
+                cancelled = True
+                break
             root = Path(item["root"])
             if _norm(root) not in approved:
                 errors.append(f"Skipped restore outside approved locations: {root}")
@@ -1026,8 +1111,10 @@ class CleanerService:
                 # Read the file once: detect encryption and, for plain backups,
                 # hash the same open handle without a second file open.
                 with open(backup, "rb") as handle:
-                    head = handle.read(len(ENCRYPTED_MAGIC))
-                    encrypted = is_encrypted(head)
+                    head = handle.read(max(len(ENCRYPTED_MAGIC), len(PASSPHRASE_MAGIC)))
+                    dpapi_encrypted = is_encrypted(head)
+                    passphrase_encrypted = is_passphrase_encrypted(head)
+                    encrypted = dpapi_encrypted or passphrase_encrypted
                     if marked_encrypted and not encrypted:
                         errors.append(
                             f"Backup file for '{item['relative']}' is marked encrypted but is not an encrypted backup. "
@@ -1037,7 +1124,16 @@ class CleanerService:
                     if encrypted:
                         raw = head + handle.read()
                         try:
-                            plaintext = unprotect_bytes(raw)
+                            if passphrase_encrypted:
+                                if not passphrase:
+                                    errors.append(
+                                        f"Backup file for '{item['relative']}' is encrypted with a passphrase. "
+                                        "Enter the passphrase to restore it. The backup was kept."
+                                    )
+                                    continue
+                                plaintext = unprotect_bytes_with_passphrase(raw, passphrase)
+                            else:
+                                plaintext = unprotect_bytes(raw)
                         except BackupCryptoError as exc:
                             errors.append(
                                 f"Could not decrypt backup file for '{item['relative']}': {exc} "
@@ -1134,10 +1230,122 @@ class CleanerService:
                 except OSError:
                     pass
                 errors.append(f"Could not restore '{source.name}': {exc.strerror or exc}")
-        return restored, restored_bytes, conflicts, errors
+        return restored, restored_bytes, conflicts, errors, cancelled
+
+    def _remove_restore_parts(self, items: list[dict], approved: set[str]) -> None:
+        """Remove our own leftover '*.restore-part' temp files after a crash."""
+        for item in items:
+            root = Path(str(item.get("root", "")))
+            if _norm(root) not in approved:
+                continue
+            source = _safe_join(root, str(item.get("relative", "")))
+            if source is None:
+                continue
+            part = source.with_name(source.name + ".restore-part")
+            try:
+                part_stat = os.stat(part, follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISREG(part_stat.st_mode) and _is_within(part, root):
+                try:
+                    part.unlink()
+                except OSError:
+                    pass
+
+    def _recover_restoring_locked(
+        self, txn: Path, manifest: dict, manifest_path: Path, approved: set[str]
+    ) -> tuple[list[str], list[str]]:
+        """Finish bookkeeping for a restore that was interrupted mid-way.
+
+        A file whose backup is gone and whose original path exists again was
+        already restored. Files whose backup is still present stay in the
+        backup as completed items for the next restore.
+        """
+        messages: list[str] = []
+        warnings: list[str] = []
+        items = manifest.get("items", [])
+        self._remove_restore_parts(items, approved)
+        remaining: list[dict] = []
+        already_restored = 0
+        problems: list[str] = []
+        for item in items:
+            root = Path(str(item.get("root", "")))
+            source = _safe_join(root, str(item.get("relative", "")))
+            backup = _safe_join(txn, str(item.get("backup", "")))
+            if _norm(root) not in approved or source is None or backup is None or not _is_within(backup, txn):
+                problems.append(f"Interrupted restore has an unsafe entry: {item.get('relative', '?')}")
+                continue
+            try:
+                backup_present = backup.is_file() and not _is_link(backup)
+            except OSError:
+                backup_present = False
+            if backup_present:
+                remaining.append(item)
+            elif os.path.lexists(source):
+                already_restored += 1
+            else:
+                problems.append(
+                    f"Interrupted restore could not find the backup or the restored file for '{item.get('relative', '?')}'."
+                )
+        if problems:
+            manifest["state"] = "needs_attention"
+            manifest["recovery_errors"] = problems[:20]
+            manifest["recovered_at"] = utc_now()
+            try:
+                atomic_write_json(manifest_path, manifest)
+            except Exception:
+                pass
+            warnings.append(
+                f"Interrupted restore '{txn.name}' needs attention: {already_restored} file(s) were restored, "
+                f"{len(problems)} problem(s). The backup was kept."
+            )
+            return messages, warnings
+        if remaining:
+            stored_remaining = 0
+            for item in remaining:
+                backup = _safe_join(txn, str(item.get("backup", "")))
+                if backup is not None:
+                    try:
+                        stored_remaining += backup.stat().st_size
+                    except OSError:
+                        pass
+            manifest["state"] = "completed"
+            manifest["items"] = remaining
+            manifest["moved_files"] = len(remaining)
+            manifest["removed_bytes"] = sum(int(item.get("size", 0) or 0) for item in remaining)
+            manifest["stored_bytes"] = stored_remaining
+            manifest.pop("restore_started_at", None)
+            try:
+                atomic_write_json(manifest_path, manifest)
+            except Exception as exc:
+                warnings.append(f"Recovered interrupted restore '{txn.name}' but could not update its record: {exc}")
+                return messages, warnings
+            messages.append(
+                f"Recovered an interrupted restore ({txn.name}): {already_restored} file(s) were already restored, "
+                f"{len(remaining)} file(s) remain in the backup."
+            )
+            return messages, warnings
+        try:
+            shutil.rmtree(txn)
+        except OSError:
+            manifest["state"] = "restored"
+            manifest["moved_files"] = 0
+            manifest["removed_bytes"] = 0
+            manifest["stored_bytes"] = 0
+            manifest["restored_at"] = utc_now()
+            try:
+                atomic_write_json(manifest_path, manifest)
+            except Exception:
+                pass
+            warnings.append(f"Recovered '{txn.name}', but its empty backup folder could not be removed.")
+        messages.append(
+            f"Recovered an interrupted restore ({txn.name}): {already_restored} file(s) were already restored. "
+            "The finished backup was removed."
+        )
+        return messages, warnings
 
     def _recover_interrupted_locked(self) -> tuple[list[str], list[str]]:
-        """Roll back transactions that were interrupted before completion."""
+        """Roll back interrupted cleanups and finish interrupted restore records."""
         messages: list[str] = []
         warnings: list[str] = []
         if not self.transactions_dir.is_dir():
@@ -1163,14 +1371,23 @@ class CleanerService:
                     f"Cleaner transaction '{txn.name}' belongs to another environment or contains paths outside the allowed boundary. It was not changed."
                 )
                 continue
-            if manifest.get("state") == "needs_attention":
+            state = manifest.get("state")
+            if state == "needs_attention":
                 warnings.append(
                     f"Cleaner transaction '{txn.name}' needs attention. The backup was kept; resolve the conflict or remove the folder manually."
                 )
                 continue
-            if manifest.get("state") != "in_progress":
+            if state == "restoring":
+                restore_messages, restore_warnings = self._recover_restoring_locked(
+                    txn, manifest, manifest_path, approved
+                )
+                messages.extend(restore_messages)
+                warnings.extend(restore_warnings)
                 continue
-            restored, _bytes, conflicts, errors = self._restore_items(
+            if state != "in_progress":
+                continue
+            self._remove_restore_parts(manifest["items"], approved)
+            restored, _bytes, conflicts, errors, _interrupted = self._restore_items(
                 txn, manifest["items"], approved, in_progress=True
             )
             if not conflicts and not errors:
@@ -1233,9 +1450,14 @@ class CleanerService:
                     if root and root not in locations:
                         locations.append(root)
                 all_checksummed = bool(items) and all(bool(item.get("sha256")) for item in items)
-                encrypted = bool(manifest.get("encryption") == "dpapi") or any(
-                    bool(item.get("encrypted")) for item in items
-                )
+                raw_mode = manifest.get("encryption")
+                if raw_mode == "passphrase":
+                    encryption_mode = "passphrase"
+                elif raw_mode == "dpapi" or any(bool(item.get("encrypted")) for item in items):
+                    encryption_mode = "dpapi"
+                else:
+                    encryption_mode = "none"
+                encrypted = encryption_mode != "none"
                 records.append(
                     BackupRecord(
                         backup_id=str(manifest.get("transaction_id", txn.name)),
@@ -1249,6 +1471,7 @@ class CleanerService:
                         verified=all_checksummed,
                         encrypted=encrypted,
                         locations=tuple(locations),
+                        encryption=encryption_mode,
                     )
                 )
             records.sort(key=lambda item: (item.created_at, item.backup_id), reverse=True)
@@ -1327,8 +1550,20 @@ class CleanerService:
                 kept_bytes += size
             return removed
 
-    def restore_backup(self, backup_id: str | None = None) -> RestoreResult:
-        """Restore a completed backup. Existing files are never overwritten."""
+    def restore_backup(
+        self,
+        backup_id: str | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
+        passphrase: str | None = None,
+    ) -> RestoreResult:
+        """Restore a completed backup. Existing files are never overwritten.
+
+        A restore checkpoint (``state: restoring``) is written before the first
+        file. Cancellation stops between files: restored files stay restored and
+        removed from the backup, and the remaining files stay in the backup.
+        Passphrase-encrypted backups need ``passphrase``.
+        """
         with self._lock:
             records = self.list_backups()
             if not records:
@@ -1355,7 +1590,19 @@ class CleanerService:
                 backup = _safe_join(txn, item["backup"])
                 if backup is None or not backup.is_file():
                     missing_backups.add(index)
-            restored, restored_bytes, conflicts, errors = self._restore_items(txn, items, approved)
+            # Crash checkpoint: if the process stops during the restore, the
+            # next start reconciles which files were restored and which remain.
+            manifest["state"] = "restoring"
+            manifest["restore_started_at"] = utc_now()
+            try:
+                atomic_write_json(txn / "manifest.json", manifest)
+            except Exception as exc:
+                raise CleanerError(
+                    f"Could not write the restore checkpoint, so no files were restored: {exc}"
+                ) from exc
+            restored, restored_bytes, conflicts, errors, cancelled = self._restore_items(
+                txn, items, approved, cancel_event=cancel_event, passphrase=passphrase
+            )
             remaining: list[dict] = []
             stored_remaining = 0
             for index, item in enumerate(items):
@@ -1367,7 +1614,10 @@ class CleanerService:
                             stored_remaining += backup.stat().st_size
                         except OSError:
                             pass
+            cancelled = bool(cancelled and remaining)
+            manifest.pop("restore_started_at", None)
             if remaining:
+                manifest["state"] = "completed"
                 manifest["items"] = remaining
                 manifest["moved_files"] = len(remaining)
                 manifest["removed_bytes"] = sum(int(item.get("size", 0) or 0) for item in remaining)
@@ -1416,6 +1666,11 @@ class CleanerService:
                 message = "The backup contained no remaining files."
             if remaining and not conflicts and not errors:
                 message += f" {len(remaining)} file(s) remain in the backup."
+            if cancelled:
+                message = (
+                    f"Restore cancelled. Restored {restored} file(s) ({format_bytes(restored_bytes)}). "
+                    f"{len(remaining)} file(s) remain in the backup."
+                )
             result = RestoreResult(
                 backup_id=selected.backup_id,
                 restored_files=restored,
@@ -1424,6 +1679,7 @@ class CleanerService:
                 conflicts=tuple(conflicts),
                 errors=tuple(errors),
                 message=message,
+                cancelled=cancelled,
             )
             self._last_restore = result
             self._log("info", "Cleaner restore %s: %s", selected.backup_id, message)
@@ -1433,15 +1689,28 @@ class CleanerService:
                     self._log("info", "Removed %d expired cleaner backup(s) after restore.", pruned)
             return result
 
-    def verify_backups(self) -> CleanerBackupIntegrityReport:
-        """Check every completed cleaner backup and its SHA-256 checksums (read-only)."""
+    def verify_backups(
+        self,
+        *,
+        cancel_event: threading.Event | None = None,
+        passphrase: str | None = None,
+    ) -> CleanerBackupIntegrityReport:
+        """Check every completed cleaner backup and its SHA-256 checksums (read-only).
+
+        Cancellation stops the read-only check without changing any file.
+        Passphrase-encrypted backups without a passphrase are reported as locked.
+        """
         with self._lock:
             verified = 0
             legacy = 0
             failed = 0
+            locked = 0
             total_files = 0
             total_bytes = 0
             issues: list[str] = []
+            _check_cancel(
+                cancel_event, "Backup verification was cancelled. No files were changed."
+            )
             if not self.transactions_dir.is_dir():
                 return CleanerBackupIntegrityReport(0, 0, 0, 0, 0, ())
             try:
@@ -1449,6 +1718,9 @@ class CleanerService:
             except OSError as exc:
                 raise CleanerError(f"Could not list cleaner backups: {exc}") from exc
             for txn in entries:
+                _check_cancel(
+                    cancel_event, "Backup verification was cancelled. No files were changed."
+                )
                 if not txn.is_dir() or _is_link(txn):
                     continue
                 manifest = self._load_manifest(txn)
@@ -1464,10 +1736,17 @@ class CleanerService:
                 items = manifest.get("items", [])
                 total_files += len(items)
                 total_bytes += int(manifest.get("removed_bytes", 0) or 0)
+                if manifest.get("encryption") == "passphrase" and not passphrase:
+                    locked += 1
+                    continue
                 any_sha = False
                 all_sha = True
                 problem: str | None = None
+                locked_backup = False
                 for item in items:
+                    _check_cancel(
+                        cancel_event, "Backup verification was cancelled. No files were changed."
+                    )
                     backup = _safe_join(txn, item["backup"])
                     if backup is None or not backup.is_file() or _is_link(backup):
                         problem = f"Backup '{backup_id}' is missing file '{item.get('relative', '?')}'."
@@ -1483,14 +1762,23 @@ class CleanerService:
                         else:
                             any_sha = True
                         with open(backup, "rb") as handle:
-                            head = handle.read(len(ENCRYPTED_MAGIC))
-                            encrypted = is_encrypted(head)
+                            head = handle.read(max(len(ENCRYPTED_MAGIC), len(PASSPHRASE_MAGIC)))
+                            dpapi_encrypted = is_encrypted(head)
+                            passphrase_encrypted = is_passphrase_encrypted(head)
+                            encrypted = dpapi_encrypted or passphrase_encrypted
                             if bool(item.get("encrypted")) and not encrypted:
                                 problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' is marked encrypted but is not encrypted."
                                 break
+                            if passphrase_encrypted and not passphrase:
+                                locked_backup = True
+                                break
                             if encrypted:
+                                raw = head + handle.read()
                                 try:
-                                    plaintext = unprotect_bytes(head + handle.read())
+                                    if passphrase_encrypted:
+                                        plaintext = unprotect_bytes_with_passphrase(raw, passphrase or "")
+                                    else:
+                                        plaintext = unprotect_bytes(raw)
                                 except BackupCryptoError as exc:
                                     problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' cannot be decrypted: {exc}"
                                     break
@@ -1515,7 +1803,9 @@ class CleanerService:
                     except OSError as exc:
                         problem = f"Could not read backup '{backup_id}': {exc.strerror or exc}"
                         break
-                if problem is not None:
+                if locked_backup:
+                    locked += 1
+                elif problem is not None:
                     failed += 1
                     issues.append(problem)
                 elif any_sha and all_sha:
@@ -1529,6 +1819,7 @@ class CleanerService:
                 total_files=total_files,
                 total_bytes=total_bytes,
                 issues=tuple(issues),
+                locked=locked,
             )
 
     def delete_backup(self, backup_id: str) -> bool:
@@ -1571,7 +1862,8 @@ class CleanerService:
                 f"Game Cleaner ({APP_NAME} {__version__})",
                 f"Data directory: {self.data_dir}",
                 f"Backup folder: {self.transactions_dir}",
-                f"Backup encryption: {'on (Windows DPAPI)' if settings.encrypt_backups else 'off'}; checksum: SHA-256",
+                f"Backup encryption: {'on (Windows DPAPI)' if settings.encrypt_backups else 'off'}; "
+                f"passphrase encryption: {'available' if passphrase_encryption_available() else 'unavailable'}; checksum: SHA-256",
                 f"Fixture isolation: {'boundary ' + str(self.isolation_root) if self.isolation_root else 'off (real host mode)'}",
                 "Backup policy: "
                 f"age {limit(policy.max_age_days, ' day(s)')}, "
@@ -1627,7 +1919,7 @@ class CleanerService:
                 lines.append(
                     f"  {backup.backup_id}  {backup.created_at}  {backup.file_count} file(s)  "
                     f"{format_bytes(backup.size_bytes)}  groups={','.join(backup.groups)}  "
-                    f"integrity={integrity}  encrypted={'yes' if backup.encrypted else 'no'}"
+                    f"integrity={integrity}  encryption={backup.encryption}"
                 )
             return "\n".join(lines) + "\n"
 

@@ -11,7 +11,13 @@ a = Analysis(
     pathex=['src'],
     binaries=[],
     datas=[],
-    hiddenimports=[],
+    # backup_crypto imports these lazily for passphrase backups, so name them
+    # explicitly to make sure PyInstaller bundles the AES-GCM/scrypt backend.
+    hiddenimports=[
+        'cryptography.exceptions',
+        'cryptography.hazmat.primitives.ciphers.aead',
+        'cryptography.hazmat.primitives.kdf.scrypt',
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

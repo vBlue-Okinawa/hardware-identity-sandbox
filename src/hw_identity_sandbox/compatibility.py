@@ -189,7 +189,10 @@ def _host_checks(host: HostCapabilities) -> list[CheckResult]:
                 ),
             )
         )
-    elif not host.cpu_virtualization_ready:
+    elif not host.vtpm_host_ready:
+        # Covers CPU virtualization/SLAT, old builds, unknown editions, missing
+        # PowerShell and non-Windows hosts: never PASS unless the vTPM plan is
+        # actually ready on this host.
         checks.append(
             CheckResult(
                 "host_hyperv",

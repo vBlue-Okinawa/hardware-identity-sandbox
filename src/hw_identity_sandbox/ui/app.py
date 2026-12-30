@@ -13,10 +13,10 @@ import queue
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from .. import APP_NAME
-from ..backup_crypto import encryption_available
+from ..backup_crypto import encryption_available, passphrase_encryption_available
 from ..capabilities import HostCapabilities, MockCapabilityProvider, vtpm_readiness_reason
 from ..cleaner import (
     GROUP_LABELS,
@@ -103,6 +103,8 @@ class SandboxApp(tk.Tk):
         self._cleaner_selected_id: str | None = None
         self._cleaner_busy = False
         self._cleaner_scanning = False
+        self._cleaner_cancellable = False
+        self._cleaner_job_label = ""
         self._cleaner_cancel_event: threading.Event | None = None
         self._cleaner_backups: list[BackupRecord] = []
         self._backup_window: tk.Toplevel | None = None
@@ -185,6 +187,7 @@ class SandboxApp(tk.Tk):
         self.cleaner_total_var = tk.StringVar(value="")
         self.cleaner_backup_var = tk.StringVar(value="No backups yet.")
         self.cleaner_result_var = tk.StringVar(value="No cleanup has run in this session.")
+        self.cleaner_passphrase_var = tk.StringVar(value="")
 
     def _init_styles(self) -> None:
         style = ttk.Style(self)
@@ -823,6 +826,40 @@ class SandboxApp(tk.Tk):
                 wraplength=S(265),
             ).pack(fill="x", pady=(S(2), 0))
 
+        pass_row = tk.Frame(oi, bg=T.CARD)
+        pass_row.pack(fill="x", pady=(S(8), 0))
+        tk.Label(
+            pass_row,
+            text="New backup passphrase (optional):",
+            font=font(9),
+            bg=T.CARD,
+            fg=T.MUTED,
+            anchor="w",
+        ).pack(side="left")
+        self.cleaner_passphrase_entry = tk.Entry(
+            pass_row,
+            textvariable=self.cleaner_passphrase_var,
+            show="*",
+            width=24,
+            font=font(9),
+            relief="flat",
+            bg=T.CARD,
+            fg=T.TEXT,
+            highlightthickness=1,
+            highlightbackground=T.BORDER,
+            highlightcolor=T.AMBER_BRIGHT,
+            insertbackground=T.TEXT,
+        )
+        self.cleaner_passphrase_entry.pack(side="left", padx=(S(8), S(8)), ipady=S(3))
+        tk.Label(
+            pass_row,
+            text="8+ characters. Encrypts new cleaner backups for portable restore. Leave empty to use the backup setting.",
+            font=font(8),
+            bg=T.CARD,
+            fg=T.MUTED,
+            anchor="w",
+        ).pack(side="left", fill="x", expand=True)
+
         progress_row = tk.Frame(oi, bg=T.CARD)
         progress_row.pack(fill="x", pady=(S(8), 0))
         tk.Label(
@@ -843,7 +880,7 @@ class SandboxApp(tk.Tk):
         )
         self.cleaner_progress.pack(side="right", padx=(S(10), 0))
         self.cleaner_cancel_btn = self._button(
-            progress_row, "Cancel scan", self._on_cleaner_cancel, "secondary"
+            progress_row, "Cancel", self._on_cleaner_cancel, "secondary"
         )
         self.cleaner_cancel_btn.pack(side="right", padx=(S(8), 0))
 
@@ -951,6 +988,10 @@ class SandboxApp(tk.Tk):
         busy = self._cleaner_busy
         for check, _var in getattr(self, "cleaner_group_checks", []):
             check.configure(state=tk.DISABLED if busy else tk.NORMAL)
+        try:
+            self.cleaner_passphrase_entry.configure(state=tk.DISABLED if busy else tk.NORMAL)
+        except (AttributeError, tk.TclError):
+            pass
         selected_groups = self._cleaner_selected_groups()
         selected_candidates = plan.candidates_for(selected_groups) if plan is not None else []
 
@@ -1061,7 +1102,7 @@ class SandboxApp(tk.Tk):
         self._enable_button(self.cleaner_restore_btn, not busy and bool(backups), "secondary")
         self._enable_button(self.cleaner_backups_btn, not busy and bool(backups), "secondary")
         self._enable_button(self.cleaner_folders_btn, not busy, "secondary")
-        self._enable_button(self.cleaner_cancel_btn, busy and self._cleaner_scanning, "secondary")
+        self._enable_button(self.cleaner_cancel_btn, busy and self._cleaner_cancellable, "secondary")
         self._render_cleaner_backup_window()
         self._render_custom_paths()
 
@@ -1179,6 +1220,8 @@ class SandboxApp(tk.Tk):
             return
         self._cleaner_busy = True
         self._cleaner_scanning = True
+        self._cleaner_cancellable = True
+        self._cleaner_job_label = "scan"
         self._cleaner_cancel_event = threading.Event()
         self.cleaner_status_var.set("Scanning approved locations...")
         cancel_event = self._cleaner_cancel_event
@@ -1192,14 +1235,22 @@ class SandboxApp(tk.Tk):
 
     def _on_cleaner_cancel(self) -> None:
         event = self._cleaner_cancel_event
-        if event is not None and self._cleaner_scanning and not self._closing:
+        if event is not None and self._cleaner_cancellable and not self._closing:
             event.set()
-            self.cleaner_status_var.set("Cancelling scan...")
+            label = self._cleaner_job_label or "operation"
+            if label == "cleanup":
+                self.cleaner_status_var.set("Cancelling cleanup safely; moved files are restored...")
+            elif label == "restore":
+                self.cleaner_status_var.set("Cancelling restore after the current file...")
+            else:
+                self.cleaner_status_var.set(f"Cancelling {label}...")
             self._enable_button(self.cleaner_cancel_btn, False, "secondary")
 
     def _cleaner_scan_done(self, plan: ScanResult | None, error: Exception | None, auto: bool = False) -> None:
         self._cleaner_busy = False
         self._cleaner_scanning = False
+        self._cleaner_cancellable = False
+        self._cleaner_job_label = ""
         self._cleaner_cancel_event = None
         self._cleaner_progress_stop()
         if self._closing:
@@ -1276,8 +1327,30 @@ class SandboxApp(tk.Tk):
                 "Clean real files?", message, parent=self, icon="warning"
             ):
                 return
+        passphrase = self.cleaner_passphrase_var.get()
+        if passphrase:
+            if not passphrase_encryption_available():
+                messagebox.showerror(
+                    APP_NAME,
+                    "Passphrase backup encryption is not available on this system "
+                    "(the cryptography package is missing). Clear the passphrase, then clean again.\n\nNo files were changed.",
+                    parent=self,
+                )
+                return
+            if len(passphrase) < 8:
+                messagebox.showerror(
+                    APP_NAME,
+                    "The backup passphrase needs at least 8 characters. "
+                    "Enter a longer passphrase or clear it, then clean again.\n\nNo files were changed.",
+                    parent=self,
+                )
+                return
         self._cleaner_busy = True
         self._cleaner_scanning = False
+        self._cleaner_cancellable = True
+        self._cleaner_job_label = "cleanup"
+        self._cleaner_cancel_event = threading.Event()
+        cancel_event = self._cleaner_cancel_event
         self.cleaner_status_var.set("Cleaning selected items...")
         plan = self._cleaner_plan
         confirm_real = not isolated
@@ -1292,7 +1365,14 @@ class SandboxApp(tk.Tk):
                     state["last"] = done
                     emit(done, total)
 
-            return self.cleaner.clean(plan, groups, progress=progress, confirm_real_host=confirm_real)
+            return self.cleaner.clean(
+                plan,
+                groups,
+                progress=progress,
+                confirm_real_host=confirm_real,
+                cancel_event=cancel_event,
+                passphrase=passphrase or None,
+            )
 
         self._start_cleaner_job(
             "hwis-cleaner-clean",
@@ -1316,10 +1396,18 @@ class SandboxApp(tk.Tk):
 
     def _cleaner_clean_done(self, result, error: Exception | None) -> None:
         self._cleaner_busy = False
+        self._cleaner_cancellable = False
+        self._cleaner_job_label = ""
+        self._cleaner_cancel_event = None
         self._cleaner_progress_stop()
         if self._closing:
             return
         self._refresh_cleaner_backups()
+        if isinstance(error, CleanerCancelled):
+            self.cleaner_status_var.set("Cleanup cancelled.")
+            self.cleaner_result_var.set(str(error))
+            self._render_cleaner()
+            return
         if error is not None or result is None:
             self.cleaner_status_var.set("Cleanup failed.")
             self.cleaner_result_var.set(f"Cleanup stopped: {error}")
@@ -1351,18 +1439,48 @@ class SandboxApp(tk.Tk):
         parts.append(f"Finished in {result.duration_ms:.0f} ms.")
         return " ".join(parts)
 
-    def _on_cleaner_restore(self, backup_id: str | None = None) -> None:
+    def _ask_backup_passphrase(self, action: str, parent=None) -> tuple[bool, str | None]:
+        """Ask for a backup passphrase. Returns (proceed, passphrase)."""
+        phrase = simpledialog.askstring(
+            APP_NAME,
+            f"Enter the backup passphrase to {action} this passphrase-protected backup:",
+            show="*",
+            parent=parent or self,
+        )
+        if phrase is None:
+            return False, None
+        return True, phrase or None
+
+    def _on_cleaner_restore(self, backup_id: str | None = None, passphrase: str | None = None) -> None:
         if self._cleaner_busy or self._closing:
             return
         if not self._cleaner_backups:
             return
+        record = None
+        if backup_id is None:
+            record = self._cleaner_backups[0]
+        else:
+            record = next((item for item in self._cleaner_backups if item.backup_id == backup_id), None)
+        if record is not None and record.encryption == "passphrase" and passphrase is None:
+            proceed, passphrase = self._ask_backup_passphrase(
+                "restore", parent=self._cleaner_backup_window or self
+            )
+            if not proceed:
+                self.cleaner_status_var.set("Restore cancelled. No files were changed.")
+                return
         self._cleaner_busy = True
         self._cleaner_scanning = False
+        self._cleaner_cancellable = True
+        self._cleaner_job_label = "restore"
+        self._cleaner_cancel_event = threading.Event()
+        cancel_event = self._cleaner_cancel_event
         label = "the latest backup" if backup_id is None else "the selected backup"
         self.cleaner_status_var.set(f"Restoring {label}...")
         self._start_cleaner_job(
             "hwis-cleaner-restore",
-            lambda _emit: self.cleaner.restore_backup(backup_id),
+            lambda _emit: self.cleaner.restore_backup(
+                backup_id, cancel_event=cancel_event, passphrase=passphrase
+            ),
             self._cleaner_restore_done,
         )
         self._cleaner_progress_start()
@@ -1371,6 +1489,9 @@ class SandboxApp(tk.Tk):
 
     def _cleaner_restore_done(self, result, error: Exception | None) -> None:
         self._cleaner_busy = False
+        self._cleaner_cancellable = False
+        self._cleaner_job_label = ""
+        self._cleaner_cancel_event = None
         self._cleaner_progress_stop()
         if self._closing:
             return
@@ -1538,7 +1659,11 @@ class SandboxApp(tk.Tk):
                     format_bytes(record.size_bytes),
                     format_bytes(record.stored_bytes or record.size_bytes),
                     "SHA-256 recorded" if record.verified else "Legacy (size)",
-                    "DPAPI" if record.encrypted else "Off",
+                    "Passphrase"
+                    if record.encryption == "passphrase"
+                    else "DPAPI"
+                    if record.encryption == "dpapi" or record.encrypted
+                    else "Off",
                 ),
             )
         if selected_id in ids:
@@ -1588,8 +1713,10 @@ class SandboxApp(tk.Tk):
                 "Integrity: SHA-256 checksums recorded at backup time. Use Verify all to read and check every backup file now."
                 if record.verified
                 else "Integrity: legacy backup without checksums. Size is checked on restore.",
-                "Encryption: Windows DPAPI (same Windows user and this computer only)."
-                if record.encrypted
+                "Encryption: passphrase (portable AES-256-GCM; the passphrase is not stored)."
+                if record.encryption == "passphrase"
+                else "Encryption: Windows DPAPI (same Windows user and this computer only)."
+                if record.encryption == "dpapi" or record.encrypted
                 else "Encryption: off (backup files are stored unencrypted).",
                 "Original locations:",
             ]
@@ -1623,7 +1750,16 @@ class SandboxApp(tk.Tk):
             "Restore selected cleaner backup?", message, parent=self._cleaner_backup_window, icon="question"
         ):
             return
-        self._on_cleaner_restore(backup_id)
+        passphrase: str | None = None
+        if record.encryption == "passphrase":
+            proceed, passphrase = self._ask_backup_passphrase(
+                "restore", parent=self._cleaner_backup_window
+            )
+            if not proceed:
+                self._cb_status_var.set("Restore cancelled. No files were changed.")
+                self._render_cleaner_backup_window()
+                return
+        self._on_cleaner_restore(backup_id, passphrase=passphrase)
 
     def _on_cb_delete(self) -> None:
         if self._cleaner_busy or self._closing:
@@ -1646,6 +1782,8 @@ class SandboxApp(tk.Tk):
             return
         self._cleaner_busy = True
         self._cleaner_scanning = False
+        self._cleaner_cancellable = False
+        self._cleaner_job_label = "delete"
         self.cleaner_status_var.set("Deleting selected cleaner backup...")
         self._cb_status_var.set("Deleting selected backup...")
         self._start_cleaner_job(
@@ -1658,6 +1796,7 @@ class SandboxApp(tk.Tk):
 
     def _cleaner_delete_done(self, deleted, error: Exception | None) -> None:
         self._cleaner_busy = False
+        self._cleaner_job_label = ""
         self._cleaner_progress_stop()
         if self._closing:
             return
@@ -1682,12 +1821,24 @@ class SandboxApp(tk.Tk):
     def _on_cb_verify(self) -> None:
         if self._cleaner_busy or self._closing:
             return
+        passphrase: str | None = None
+        if any(record.encryption == "passphrase" for record in self._cleaner_backups):
+            proceed, passphrase = self._ask_backup_passphrase(
+                "verify", parent=self._cleaner_backup_window or self
+            )
+            if not proceed:
+                self._cb_status_var.set("Verification cancelled. No files were changed.")
+                return
         self._cleaner_busy = True
         self._cleaner_scanning = False
+        self._cleaner_cancellable = True
+        self._cleaner_job_label = "verification"
+        self._cleaner_cancel_event = threading.Event()
+        cancel_event = self._cleaner_cancel_event
         self._cb_status_var.set("Checking backup files and SHA-256 checksums...")
         self._start_cleaner_job(
             "hwis-cleaner-verify",
-            lambda _emit: self.cleaner.verify_backups(),
+            lambda _emit: self.cleaner.verify_backups(cancel_event=cancel_event, passphrase=passphrase),
             self._cleaner_verify_done,
         )
         self._cleaner_progress_start()
@@ -1695,11 +1846,17 @@ class SandboxApp(tk.Tk):
 
     def _cleaner_verify_done(self, report, error: Exception | None) -> None:
         self._cleaner_busy = False
+        self._cleaner_cancellable = False
+        self._cleaner_job_label = ""
+        self._cleaner_cancel_event = None
         self._cleaner_progress_stop()
         if self._closing:
             return
         self._render_cleaner()
         self._render_cleaner_backup_window()
+        if isinstance(error, CleanerCancelled):
+            self._cb_status_var.set(str(error))
+            return
         if error is not None or report is None:
             self._cb_status_var.set(f"Integrity check failed: {error}")
             messagebox.showerror(
@@ -1710,8 +1867,11 @@ class SandboxApp(tk.Tk):
             return
         text = (
             f"Integrity check: {report.verified} verified, {report.legacy} legacy, "
-            f"{report.failed} failed · {report.total_files} file(s) · {format_bytes(report.total_bytes)}."
+            f"{report.locked} locked, {report.failed} failed · {report.total_files} file(s) · "
+            f"{format_bytes(report.total_bytes)}."
         )
+        if report.locked:
+            text += " Locked backups need their passphrase to verify. Run Verify all again and enter it."
         if report.issues:
             text += f" First problem: {report.issues[0]}"
         self._cb_status_var.set(text)

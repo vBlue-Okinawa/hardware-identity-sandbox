@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from hw_identity_sandbox.capabilities import MockCapabilityProvider
-from hw_identity_sandbox.backup_crypto import encryption_available
+from hw_identity_sandbox.backup_crypto import encryption_available, passphrase_encryption_available
 from hw_identity_sandbox.cleaner import GROUP_RUST, CleanerService
 from hw_identity_sandbox.inventory import MockInventoryProvider
 from hw_identity_sandbox.errors import StorageError
@@ -627,6 +627,66 @@ class UiSmokeTests(unittest.TestCase):
         self._pump()
         self.assertFalse(self.service.backup_encryption_enabled)
         app._close_backup_manager()
+
+    @unittest.skipUnless(passphrase_encryption_available(), "cryptography is not installed")
+    def test_cleaner_passphrase_clean_verify_restore_and_prompts(self):
+        rust_temp = self.env_temp / "Rust"
+        payload = b"ui-passphrase-content"
+        source = _write_fixture(rust_temp / "portable.tmp", payload)
+        app = self.app
+        app._show_page("cleaner")
+        self._wait_cleaner()
+        self.assertEqual(app.cleaner_cancel_btn.cget("text"), "Cancel")
+        # A short passphrase is refused before anything is cleaned.
+        app.cleaner_passphrase_var.set("short")
+        with patch("hw_identity_sandbox.ui.app.messagebox.showerror") as show:
+            app._on_cleaner_clean()
+        self.assertTrue(show.called)
+        self.assertFalse(app._cleaner_busy)
+        self.assertTrue(source.exists())
+        app.cleaner_passphrase_var.set("ui-passphrase-9")
+        app._on_cleaner_clean()
+        self._wait_cleaner()
+        self.assertFalse(source.exists())
+        self.assertIn("backup", app.cleaner_result_var.get().lower())
+        self.assertEqual(app._cleaner_backups[0].encryption, "passphrase")
+        # The passphrase is not saved in the entry or in settings.json.
+        app.cleaner_passphrase_var.set("")
+        settings_text = (self.service.data_dir / "settings.json").read_text(encoding="utf-8") if (self.service.data_dir / "settings.json").exists() else ""
+        self.assertNotIn("ui-passphrase-9", settings_text)
+
+        app._open_cleaner_backups()
+        self._pump()
+        rows = app._cb_tree.get_children()
+        self.assertGreaterEqual(len(rows), 1)
+        self.assertEqual(app._cb_tree.item(rows[0], "values")[6], "Passphrase")
+        app._cb_tree.selection_set(rows[0])
+        app._on_cb_select()
+        self._pump()
+        detail = app._cb_detail.get("1.0", "end")
+        self.assertIn("passphrase", detail.lower())
+        self.assertIn("not stored", detail.lower())
+
+        # Verify all prompts for the passphrase and reports the real result.
+        with patch("hw_identity_sandbox.ui.app.simpledialog.askstring", return_value="ui-passphrase-9") as ask:
+            app._on_cb_verify()
+            self._wait_cleaner()
+        self.assertTrue(ask.called)
+        self.assertIn("1 verified", app._cb_status_var.get())
+        self.assertIn("0 locked", app._cb_status_var.get())
+
+        # Restore asks for confirmation and the passphrase, then restores the file.
+        app._cb_tree.selection_set(app._cb_tree.get_children()[0])
+        app._on_cb_select()
+        with patch("hw_identity_sandbox.ui.app.messagebox.askyesno", return_value=True), patch(
+            "hw_identity_sandbox.ui.app.simpledialog.askstring", return_value="ui-passphrase-9"
+        ):
+            app._on_cb_restore()
+            self._wait_cleaner()
+        self.assertTrue(source.exists())
+        self.assertEqual(source.read_bytes(), payload)
+        app._close_cleaner_backups()
+        self.assertIsNone(app._cleaner_backup_window)
 
     def test_cleaner_handles_empty_environment(self):
         app = self.app

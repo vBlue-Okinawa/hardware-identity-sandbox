@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import APP_NAME, __version__
+from .backup_crypto import backup_encryption_self_test, passphrase_encryption_available
 from .capabilities import (
     CapabilityProvider,
     HostCapabilities,
@@ -748,6 +749,12 @@ class SandboxService:
             def limit_text(value: float, suffix: str) -> str:
                 return "unlimited" if value <= 0 else f"{value:g}{suffix}"
 
+            passphrase_ok, passphrase_state = backup_encryption_self_test()
+            passphrase_text = (
+                f"available (self-test {passphrase_state})"
+                if passphrase_encryption_available()
+                else "unavailable"
+            )
             lines.extend(
                 [
                     "",
@@ -761,6 +768,8 @@ class SandboxService:
                     f"count {limit_text(policy.max_backups, '')}, "
                     f"size {limit_text(policy.max_total_mb, ' MB')}",
                     f"Profile backup encryption: {'on (Windows DPAPI)' if self.store.settings.encrypt_backups else 'off'}",
+                    f"Passphrase backup encryption: {passphrase_text}"
+                    + ("" if passphrase_ok or not passphrase_encryption_available() else " (self-test FAILED)"),
                     f"Profile backup storage: {format_bytes(integrity.total_bytes)} "
                     f"({integrity.verified} verified, {integrity.legacy} legacy, {integrity.failed} failed)",
                     f"Startup session recovery: {self.startup_discarded} temporary profile(s) expired"
