@@ -79,6 +79,8 @@ PYTHONPATH=src .venv/Scripts/python.exe -m hw_identity_sandbox --diagnostics --d
 
 Remove `.verify-data` afterwards. The app never requires admin rights for these runs.
 
+Packaging check: after PyInstaller succeeds, `scripts/build.ps1` runs `scripts/package_dist.py`. The helper writes `dist/README.txt` from `packaging/README.dist.txt` (version replaced), `dist/HWIdentitySandbox-<version>-win64.zip` (exe + README.txt) and `dist/SHA256SUMS.txt` (LF line endings). It can be run alone with `.venv/Scripts/python.exe scripts/package_dist.py` and accepts `--dist-dir` to work on another folder.
+
 ## Test suite map
 
 | File | Tests | Focus |

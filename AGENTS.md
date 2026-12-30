@@ -11,7 +11,7 @@ Read `README.md`, then `docs/AI_HANDOVER.md`, `docs/ARCHITECTURE.md`, `docs/CLEA
 ## Commands
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1        # tests + dist\HWIdentitySandbox.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1        # tests + exe + ZIP + README.txt + SHA256SUMS.txt
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test.ps1         # tests only
 .venv\Scripts\python.exe scripts\benchmark.py                              # cleaner + packaged app benchmark
 .\dist\HWIdentitySandbox.exe --mock-inventory --data-dir "$env:TEMP\hwis-demo"
@@ -82,7 +82,7 @@ For every update, improvement, bug fix or visual refinement:
 6. Make meaningful Git commits that explain why; keep generated artifacts out of Git.
 7. Push verified commits to `origin master` (`git push origin master`).
 8. For application changes, rebuild the executable with `scripts/build.ps1` (which runs the test suite first).
-9. Prepare distribution files in `dist/`: `HWIdentitySandbox.exe`, `dist/README.txt`, `dist/HWIdentitySandbox-<version>-win64.zip` (exe + README.txt only) and `dist/SHA256SUMS.txt` with LF line endings. Remove the previous version's ZIP only after the new release is verified; keep the new assets for release upload.
+9. Prepare distribution files in `dist/`: `HWIdentitySandbox.exe`, `dist/README.txt`, `dist/HWIdentitySandbox-<version>-win64.zip` (exe + README.txt only) and `dist/SHA256SUMS.txt` with LF line endings. `scripts/build.ps1` generates `README.txt`, the versioned ZIP and `SHA256SUMS.txt` automatically after every successful build through `scripts/package_dist.py`; the README text comes from `packaging/README.dist.txt` with the app version from `src/hw_identity_sandbox/__init__.py`. To rebuild only the package files from an existing `dist/HWIdentitySandbox.exe`, run `.venv\Scripts\python.exe scripts\package_dist.py`. Remove the previous version's ZIP only after the new release is verified; keep the new assets for release upload.
 10. Create a new release only when the changes warrant it and all checks pass. Use an annotated tag `v<version>` on the verified commit, push the tag, and publish with `gh release create v<version> ... --verify-tag` with accurate release notes, testing limits and SHA-256 values. Never publish broken, incomplete or unverified builds as a stable release. Never delete, overwrite or force-move an existing release tag. Minor changes may be committed and pushed without a release.
 11. Verify the published release: check `releases/latest`, download assets with `gh release download v<version> --dir <temp>`, run `sha256sum -c SHA256SUMS.txt`, confirm byte-for-byte matches with local `dist/` files, and confirm the release is neither draft nor prerelease. Remove temporary folders afterwards.
 

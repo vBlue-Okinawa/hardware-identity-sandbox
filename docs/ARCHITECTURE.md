@@ -71,7 +71,9 @@ Why not .NET/WPF or WinUI? The development machine had .NET runtimes but no .NET
 | `ui/icons.py` | Canvas line icons | Minimal purple/muted icons drawn without image dependencies. |
 | `ui/theme.py` | Palette and font names | Single source for UI colours. |
 | `packaging/launcher.py` | PyInstaller entry | Absolute import: PyInstaller executes its entry as a top-level module. |
-| `packaging/version_info.txt` | Windows file version resource | Product and file version 1.7.0. |
+| `packaging/version_info.txt` | Windows file version resource | Product and file version 1.8.1. |
+| `packaging/README.dist.txt` | Distribution README template | Text for `dist/README.txt`; `@VERSION@` is replaced with the app version. |
+| `scripts/package_dist.py` | Packaging helper | Run by `scripts/build.ps1` after a successful build; writes `dist/README.txt`, the versioned ZIP (exe + README.txt) and `dist/SHA256SUMS.txt` with LF line endings. |
 | `HWIdentitySandbox.spec` | Build definition | Points at `packaging/launcher.py` with `pathex=['src']`; bundles `cryptography` with hidden imports for its exceptions, AES-GCM and scrypt modules; excludes unused standard-library modules and uses `optimize=1`. |
 
 Dependency direction:

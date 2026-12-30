@@ -4,8 +4,11 @@
 
 .DESCRIPTION
     Creates .venv when missing, installs the pinned PyInstaller version, runs the
-    mock-based unit tests, and builds the standalone windowed executable with
-    PyInstaller. This script never changes hardware identifiers or firmware.
+    mock-based unit tests, builds the standalone windowed executable with
+    PyInstaller, then writes dist\README.txt, the versioned ZIP
+    (HWIdentitySandbox-<version>-win64.zip, exe + README.txt) and
+    dist\SHA256SUMS.txt. This script never changes hardware identifiers or
+    firmware.
 
 .PARAMETER SkipTests
     Skip the unit test run. The build still runs PyInstaller.
@@ -57,4 +60,9 @@ if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }
 $Exe = Join-Path $Root 'dist\HWIdentitySandbox.exe'
 if (-not (Test-Path -LiteralPath $Exe)) { throw "Build finished but $Exe was not found." }
 $SizeMb = [math]::Round((Get-Item -LiteralPath $Exe).Length / 1MB, 1)
-Write-Host "Build complete: $Exe ($SizeMb MB)"
+Write-Host "Executable built: $Exe ($SizeMb MB)"
+
+Write-Host 'Creating dist\README.txt, versioned ZIP and SHA256SUMS.txt ...'
+& $Python (Join-Path $PSScriptRoot 'package_dist.py')
+if ($LASTEXITCODE -ne 0) { throw 'Packaging failed.' }
+Write-Host 'Build complete.'

@@ -2,6 +2,13 @@
 
 All notable changes to Hardware Identity Sandbox. Version numbers match the application, the executable resource and the documentation.
 
+## Unreleased
+
+### Build and package automation
+
+- `scripts/build.ps1` now generates the distribution files automatically after a successful PyInstaller build: `dist\README.txt` (rendered from `packaging/README.dist.txt` with the app version), `dist\HWIdentitySandbox-<version>-win64.zip` (exe + README.txt) and `dist\SHA256SUMS.txt` (exe and ZIP SHA-256, LF line endings). The packaging step lives in `scripts/package_dist.py` and can also run alone against an existing `dist\HWIdentitySandbox.exe`; `--dist-dir` selects another folder.
+- No application code or version change. The published v1.8.1 release assets and tag are unchanged; the automation applies to the next build.
+
 ## 1.8.1 - 2026-12-30
 
 ### Standalone release build with application icon

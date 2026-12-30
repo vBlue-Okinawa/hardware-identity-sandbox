@@ -222,7 +222,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test.ps1
 ```
 
-Python 3.12, PyInstaller 6.22.3 and `cryptography==51.0.1` (see `requirements-build.txt`). Output: `dist\HWIdentitySandbox.exe`.
+Python 3.12, PyInstaller 6.22.3 and `cryptography==51.0.1` (see `requirements-build.txt`). Output: `dist\HWIdentitySandbox.exe`. After a successful build, the script also writes `dist\README.txt` (from `packaging/README.dist.txt` with the current version), `dist\HWIdentitySandbox-<version>-win64.zip` (exe + README.txt) and `dist\SHA256SUMS.txt`. To rebuild only those package files from an existing exe, run `.venv\Scripts\python.exe scripts\package_dist.py`.
 
 Test-only options: `--mock-inventory` uses fake hardware data. `--mock-cleaner` runs the Cleaner against synthetic Rust/Robrun files under `<data_dir>/fixture-env`; `--data-dir` must be inside a unique folder below the system temporary folder. Never point it at real game files.
 
