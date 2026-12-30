@@ -28,8 +28,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=APP_SLUG,
         description=(
-            "Read-only hardware inventory and isolated simulated identity profiles. "
-            "The app never changes host firmware, TPM or Windows identifiers."
+            "Read-only hardware inventory, cleaner and simulated identity profiles. "
+            "Profiles are simulation data only; the app never changes host firmware, TPM or Windows identifiers."
         ),
     )
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")

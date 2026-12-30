@@ -1,6 +1,8 @@
 # Architecture
 
-Version 1.6.0, 2026-12-30. This document describes the current design, not a future plan. Read it before changing data models, session behaviour or export output.
+Version 1.6.1, 2026-12-30. This document describes the current design, not a future plan. Read it before changing data models, session behaviour or export output.
+
+Version 1.6.1 scope correction: the "environment"/session is an app session for simulated profiles only. No VM or isolated OS exists. The identity profiles are simulated data records; they are not virtualised hardware identity visible to games or Windows. The Cleaner file engine was independently verified with `scripts/verify_lifecycles.py` (see `docs/LIFECYCLE_VERIFICATION.md`). The game-first UI labels the Identity Sandbox as simulation only and uses "app session" wording.
 
 Version 1.6.0 adds the game-first interface in `ui/flow.py` (`FlowMixin` mixed into `SandboxApp`) and bundled cover assets in `ui/assets/` (listed in `HWIdentitySandbox.spec` datas). Detailed pages from earlier versions remain under Advanced. Background work uses worker threads with main-thread polling (`after`) and never calls Tk from a worker. Progress values come from real `CleanerService.clean` progress callbacks.
 

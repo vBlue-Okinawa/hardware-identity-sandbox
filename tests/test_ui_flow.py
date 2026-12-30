@@ -184,14 +184,20 @@ class UiFlowTests(unittest.TestCase):
         self.assertIn("Run Cleaner", joined)
         self.assertIn("Temporary Profile", joined)
         self.assertIn("Persistent Profile", joined)
-        self.assertIn("Launch Temporary Profile", joined)
+        self.assertIn("Activate Temporary Profile", joined)
         self.assertIn("SHA-256", joined)
         self.assertIn("Restart", joined)
         self.assertIn("does not touch the physical hardware", joined)
+        # Identity claims must stay honest: simulation only, no VM or OS isolation.
+        self.assertIn("SIMULATION ONLY", joined)
+        self.assertIn("does not start a virtual machine or isolate software", joined)
+        self.assertIn("games or Windows do not see these values", joined)
+        self.assertIn("Hyper-V export in Advanced is unverified", joined)
+        self.assertNotIn("Creates an isolated simulated hardware profile", joined)
         # Selecting persistent changes the launch button label only; it does not run anything.
         app._flow_profile_var.set("persistent")
         app._update_flow_launch_button()
-        self.assertEqual(app._flow_launch_btn.cget("text"), "Launch Persistent Profile")
+        self.assertEqual(app._flow_launch_btn.cget("text"), "Activate Persistent Profile")
         self.assertFalse(app._flow_busy)
         self.assertEqual(self.service.saved_profiles, [])
         self.assertEqual(len(app._game_body.winfo_children()), 1)
@@ -260,18 +266,24 @@ class UiFlowTests(unittest.TestCase):
         app._on_launch_profile()
         self._wait_flow()
         self.assertEqual(app.current_page, "result")
-        self.assertEqual(app._flow_result["status"], "Completed")
         self.assertIn("Temporary", app._flow_result["operation"])
+        self.assertEqual(app._flow_result["status"], "Simulated only")
+        fields = dict(app._flow_result["fields"])
+        self.assertIn("no VM or isolated OS is running", fields["Scope"])
+        self.assertTrue(any("Simulation only" in warning for warning in app._flow_result["warnings"]))
+        self.assertTrue(any("unverified" in warning for warning in app._flow_result["warnings"]))
         profile = self.service.current_profile
         self.assertIsNotNone(profile)
         self.assertEqual(self.service.temporary_count, 1)
         self.assertEqual(self.service.saved_profiles, [])
-        # Closing the environment discards the temporary profile.
+        # Ending the session discards the temporary simulated profile.
         app._on_flow_close_environment()
         self._pump()
         self.assertFalse(self.service.environment_active)
         self.assertEqual(self.service.temporary_count, 0)
         self.assertEqual(self.service.saved_profiles, [])
+        fields = dict(app._flow_result["fields"])
+        self.assertIn("Session ended", fields["Status"])
 
     def test_persistent_profile_requires_acknowledgement_and_persists(self):
         app = self.app

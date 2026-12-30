@@ -371,3 +371,27 @@ Findings fixed before the final build:
 Final checks after fixes: **279 tests OK** (`Ran 279 tests in 37.222s`), ruff F,E9 pass, `scripts/build.ps1` exit 0. New exe 15,194,260 bytes, version 1.6.0, SHA-256 `f2b439e43d0f82f891d9c9717fe8460806bf0824732d433e62155fce0fa40db7`. ZIP 14,903,228 bytes, SHA-256 `182967f4c48260e69678e237ba9e1c82e3d050e9f357e492f87cb56a42225deb`. Packaged exe copied to a temp folder outside the project: `--version` printed 1.6.0, headless diagnostics exited 0 with frozen build mode and passphrase backup self-test OK, no leftover process.
 
 Remaining limitations: the attached mockup and ROB RUN artwork were unavailable, so bundled covers are original placeholder art; no GitHub remote or credentials exist, so no push/tag/release was published; real Hyper-V/vTPM runs, real-host cleaner runs and non-100% DPI by eye remain unverified on this Windows 11 Home host.
+## 15. Lifecycle review and scope correction (1.6.1)
+
+A lifecycle review checked whether the Cleaner, temporary profile and persistent profile deliver their advertised behaviour rather than only app messages, generated identifiers or configuration files.
+
+### Findings before the fix
+
+- **Cleaner:** genuine file operations exist (scan, allow-listed move into a transaction folder, SHA-256 manifest, restore, tamper check, rollback). It runs synchronously as one operation and leaves no background process. Confirmed by the new independent script: 14 fixture files removed in a child process, backup files matched original hashes, a second process restored all files byte-identically, a damaged backup byte was refused and the backup kept. Restore is per file (intact files may be restored), now documented accurately.
+- **Temporary profile:** only an app-session record in `session/session.json`; expiry on close/restart works, but no isolated environment existed and no independent diagnostic inside an environment could observe its identity. It was presented too strongly as an isolated testing environment.
+- **Persistent profile:** only a saved JSON record in `profiles/`; persistence and the risk warning worked, but no VM/OS isolation existed and no software observed the simulated identifiers. Previous UI text implied an isolated environment.
+- **Hyper-V export:** export-only and unverified; applies only MAC addresses and vTPM, not serials/UUID/machine ID/computer name inside a guest. This limitation existed in `HYPERV_VTPM.md` but was not clear enough in the main flow.
+
+### Corrections in 1.6.1
+
+- UI: Identity card now shows `SIMULATION ONLY — NO VM OR OS ISOLATION`, explains that no VM or OS is isolated and games/Windows do not see the values; buttons use **Activate**; identity results use status **Simulated only**, add a Scope row and simulation/export warnings; **End session** replaces **Close environment**; Profiles & Backups and Advanced pages use app-session/simulated wording.
+- Persistent warning: states that the app does not create a VM or isolated OS; frames compatibility, licensing, authentication, virtualization, data-loss, reboot, backup and ToS limits as applying to later use of an exported profile in a Hyper-V VM; states Hyper-V export is unverified and limited to MACs and vTPM.
+- README: added a Function status table classifying Cleaner as fully implemented (fixture-verified), temporary/persistent profiles as simulated only, a real isolated environment as unsupported in this app, Hyper-V export as export-only/unverified, and real-game cleaning as implemented but not run in automated tests.
+- Added `scripts/verify_lifecycles.py` and `docs/LIFECYCLE_VERIFICATION.md`.
+- Fixed sidebar status clipping and updated UI tests.
+
+### Verification
+
+- Final build: **279 tests OK** (`Ran 279 tests in 43.019s`), `ruff check src tests scripts --select F,E9` pass. `scripts/verify_lifecycles.py` exit 0 (3 Cleaner checks + 1 simulated profile storage check).
+- Packaged exe: 15,193,639 bytes, version 1.6.1, SHA-256 `705009becf7f5c793c7cd5aa1fe976e04799d1a256641da9cf394c7a42c8095f`; archive 14,903,165 bytes, SHA-256 `3251e5ef145ef4d35578ed84c0e08fa7ac7f01badc8a531a9ba8e2a4bdf6a8e2`. Copied outside the project: `--version` 1.6.1, headless diagnostics exit 0. Mock-mode screenshots recaptured for all five flow screens from the 1.6.1 exe.
+- Remaining classification: Cleaner fully implemented (real-host run not done by tests); temporary/persistent profile = simulated functionality (storage lifecycle implemented and verified); real isolated environment = unsupported; Hyper-V execution and guest-side identity observation = unverified. The app does not claim a working isolated identity environment.

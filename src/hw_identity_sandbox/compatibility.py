@@ -374,7 +374,7 @@ def _profile_checks(
             "Scope of simulation",
             INFO,
             "Host firmware, TPM and Windows identifiers are never changed. Export applies static MACs and vTPM "
-            "inside a new isolated VM; other simulated values live in the sandbox and exported manifest.",
+            "inside a new isolated VM; other simulated values are app data only and appear only in the exported manifest. Hyper-V export is unverified.",
         )
     )
     return checks

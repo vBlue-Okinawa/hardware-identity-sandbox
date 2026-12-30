@@ -167,3 +167,14 @@ Reviewed in the real window (screenshots in `docs/screenshots/`):
 7. On a Pro/Enterprise/Education/Server host with Hyper-V enabled, run `provision-hyperv.ps1` elevated. Confirm the VM is Generation 2, on an internal switch, has the static MACs, and `Get-VMTPM` reports vTPM enabled. Confirm host UUID/board serial/host MACs/host TPM status are unchanged.
 8. Start the VM after installing a guest OS if available; verify the vTPM is visible in the guest and the key protector PFX backup restores access if tested.
 9. Record results and any version-specific cmdlet differences in this file and `AI_HANDOVER.md`.
+## Version 1.6.1 results
+
+- Full suite: **279 tests**, OK (`Ran 279 tests in 43.019s` in the final build on 2026-12-30); `ruff check src tests scripts --select F,E9` passes.
+- `PYTHONPATH=src .venv/Scripts/python.exe scripts/verify_lifecycles.py` exited 0:
+  - cleaner_clean_and_backup: 14 fixture files removed in a child process; 14 backup files matched original SHA-256; protected files intact.
+  - cleaner_restore: a second child process restored all 14 files byte-identically; backup removed after success.
+  - cleaner_tamper_refused: one backup byte changed; restore refused the damaged file; restored intact files were byte-identical; damaged backup kept; `verify_backups()` reported the failure.
+  - profile_storage_lifecycle (SIMULATED only): across two processes, temporary simulated profile storage was discarded and persistent simulated profile storage stayed unchanged and reloaded.
+- UI tests updated for honest wording: game screen shows `SIMULATION ONLY — NO VM OR OS ISOLATION`; identity result status is `Simulated only`; Scope row states no VM or isolated OS is running; sidebar shows `SIMULATION ACTIVE`/`SIMULATION ENDED`.
+- Packaged 1.6.1 executable copied outside the project: `--version` = `Hardware Identity Sandbox 1.6.1`; headless diagnostics exited 0. Mock-mode review recaptured `docs/screenshots/{home,game-functions,persistent-warning,result,profiles-backups}.png` from the 1.6.1 exe.
+- Not tested/implemented: a real isolated VM environment, guest-side diagnostic observation, real Hyper-V execution, real game cleaning, non-100% DPI by eye. See `docs/LIFECYCLE_VERIFICATION.md`.

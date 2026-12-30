@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hw-identity-sandbox"
-version = "1.6.0"
+version = "1.6.1"
 description = "Read-only hardware inventory, isolated simulated identity profiles with managed automatic backups, and a backup-safe Game Cleaner for Rust and Robrun."
 requires-python = ">=3.12"
 dependencies = ["cryptography>=51.0.1,<52"]

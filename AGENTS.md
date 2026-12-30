@@ -4,7 +4,7 @@ Operating guide for AI coding agents in the Hardware Identity Sandbox project.
 
 ## What this project is
 
-A standalone Windows Tkinter app for hardware-identity testing with an integrated Game Cleaner. It shows real physical identifiers in read-only mode, generates isolated simulated profiles, manages temporary and saved profiles with checksummed automatic backups, checks compatibility, and exports an optional Hyper-V vTPM provisioning bundle. The Cleaner tab handles Rust, Robrun (ROB RUN) and sandbox leftover cleanup with backups and restore. Shared backup retention limits and custom game paths live in `<data_dir>/settings.json`. Runtime is Python 3.12 standard library, the pinned `cryptography==51.0.1` package for optional passphrase backup encryption, and Windows PowerShell for read-only queries.
+A standalone Windows Tkinter app with a real Game Cleaner and simulated hardware-profile records. It shows real physical identifiers in read-only mode, generates simulated profiles as app data only, manages temporary and saved simulated profiles with checksummed automatic backups, checks compatibility, and exports an optional Hyper-V vTPM provisioning bundle. It does not create a VM or isolate an OS; games and Windows do not see simulated values. The Cleaner tab handles Rust, Robrun (ROB RUN) and sandbox leftover cleanup with backups and restore. Shared backup retention limits and custom game paths live in `<data_dir>/settings.json`. Runtime is Python 3.12 standard library, the pinned `cryptography==51.0.1` package for optional passphrase backup encryption, and Windows PowerShell for read-only queries.
 
 Read `README.md`, then `docs/AI_HANDOVER.md`, `docs/ARCHITECTURE.md`, `docs/CLEANER.md` and `docs/QA_REPORT.md` before changes.
 
@@ -32,6 +32,7 @@ Use `.venv` (Python 3.12, PyInstaller 6.22.3). Remove temporary data folders aft
 
 - Do not modify host firmware, SMBIOS, disk firmware, boot configuration, registry identity values, host MAC addresses or the physical TPM.
 - Do not add drivers, injection, WMI-provider replacement, kernel patching, host-wide spoofing, security-control bypasses, licensing/activation tampering or anti-cheat evasion.
+- Never describe temporary or persistent identity profiles as a working isolated environment or as visible to games/Windows. They are simulated app records. Keep the `SIMULATION ONLY — NO VM OR OS ISOLATION` label, `Simulated only` result status, Scope row and export warnings. Run `scripts/verify_lifecycles.py` after Cleaner or session-storage changes.
 - The app never executes exported scripts or Hyper-V commands. Export writes files only.
 - Keep logs, reports, tests, docs and screenshots free of raw physical identifiers. Use `--mock-inventory` for screenshots and demos.
 - Do not run real VM/certificate/network changes without the user's explicit request on a suitable test host.
@@ -70,5 +71,5 @@ Use `.venv` (Python 3.12, PyInstaller 6.22.3). Remove temporary data folders aft
 - Update `README.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `docs/CLEANER.md`, `docs/QA_REPORT.md` and `docs/AI_HANDOVER.md` when behavior, structure, checks or gaps change.
 - Never run destructive cleaner tests against real game installations; always use temporary fixture folders. No Revo comparison claim without a measured test.
 - Hyper-V vTPM execution is still unverified on this Windows 11 Home development machine. Keep that caveat unless it is tested on a Hyper-V-capable host and recorded. Readiness requires the running service, all 10 cmdlets (including `New-SelfSignedCertificate`), Windows 10 or newer and explicit CPU virtualization/SLAT availability.
-- See `CHANGELOG.md` for version history; current version is 1.6.0.
+- See `CHANGELOG.md` for version history; current version is 1.6.1.
 - Run the real-Tk UI smoke tests and the 150% layout test for UI changes; a dialog that was not viewed in the built window must be reported as not visually inspected.

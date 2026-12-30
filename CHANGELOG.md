@@ -248,3 +248,30 @@ All notable changes to Hardware Identity Sandbox. Version numbers match the appl
 ## 1.0.0 - 2026-12-29
 
 - Initial release: read-only physical hardware inventory, isolated simulated profiles, temporary and saved profile lifecycle, stale-session expiry, compatibility checks, redacted diagnostics, VM bundle export with optional user-run Hyper-V vTPM provisioner, and a standalone windowed executable.
+## 1.6.1 - 2026-12-30
+
+Lifecycle review and truthful scope correction. Identity profiles are now explicitly documented and labelled as **simulated app data only**; the app does not create an isolated VM or OS environment.
+
+### Lifecycle verification and fixes
+
+- Verified the Cleaner independently with `scripts/verify_lifecycles.py`: child processes clean and restore 14 isolated fixture files; an external parent process checks every SHA-256 hash. All 14 backup files matched the removed files; restore returned byte-identical files; protected files stayed intact; a tampered backup file was refused with intact files restored byte-identically and the damaged backup kept; the operation stopped after the child process exited.
+- Confirmed temporary simulated profile storage is discarded on process close/restart and persistent simulated profile storage is kept and reloaded across separate processes. This covers app storage only; it is not evidence of a virtualised hardware identity.
+- Added `docs/LIFECYCLE_VERIFICATION.md` with the method, measured results, function classification (fully implemented / simulated / unsupported / unverified) and reasons a real isolated environment was not added.
+- Updated README with a **Function status** table and corrected the overview, identity section, risks, troubleshooting and backup wording. Cleaner restore is explicitly per file.
+- UI: Identity Sandbox card now shows `SIMULATION ONLY — NO VM OR OS ISOLATION` and states that games and Windows do not see the values. Buttons are **Activate Temporary Profile** / **Activate Persistent Profile**. Identity results use the status **Simulated only** with a Scope row and simulation/export warnings. **End session** replaces **Close environment**; Profiles & Backups and Advanced Workspace/session wording now describes simulated app profiles, not an isolated environment.
+- Persistent warning body now says the app creates no VM or isolated OS, frames compatibility/licensing/authentication/virtualization/data-loss/restart/backup/ToS limits as applying to later use of an exported profile in a Hyper-V VM, and states that Hyper-V export is unverified and applies only static MAC addresses and vTPM to an empty VM.
+- Fixed clipped sidebar status (`SIMULATION ACTIVE` / `SIMULATION ENDED`), warning subtitle wording, legacy page prompts and UI tests.
+
+### Verification and build
+
+- Full suite: **279 tests pass** (`Ran 279 tests in 43.019s` in the final build). `ruff check src tests scripts --select F,E9` passes.
+- `scripts/verify_lifecycles.py` exits 0 with 4 checks passing (3 Cleaner file checks, 1 simulated profile storage check).
+- Final build: `dist\HWIdentitySandbox.exe` 15,193,639 bytes (14.5 MB), version 1.6.1, SHA-256 `705009becf7f5c793c7cd5aa1fe976e04799d1a256641da9cf394c7a42c8095f`. Archive `dist\HWIdentitySandbox-1.6.1-win64.zip` 14,903,165 bytes, SHA-256 `3251e5ef145ef4d35578ed84c0e08fa7ac7f01badc8a531a9ba8e2a4bdf6a8e2`. Packaged exe copied outside the project: `--version` printed `Hardware Identity Sandbox 1.6.1`; headless diagnostics exited 0 with frozen build mode and passphrase backup self-test OK.
+- Screenshots in `docs/screenshots/` were recaptured from the 1.6.1 packaged exe in mock mode. They show the new simulation labels, warning text, result scope and session wording.
+
+### Known limitations
+
+- Temporary and persistent identity profiles are **simulated functionality**. No isolated environment is created, so identity effects cannot be observed by Windows, games or independent OS diagnostic tools. A real isolated environment is **unsupported** in this app and would need Hyper-V on Windows Pro/Enterprise/Education with administrator rights and a guest OS.
+- Hyper-V provisioning export is export-only and unverified; it does not apply serial numbers, SMBIOS UUID, machine ID or computer name inside a guest OS.
+- No GitHub release was published: no remote or credentials are configured in this workspace.
+- The attached mockup and ROB RUN artwork are still unavailable; bundled covers are original placeholders.

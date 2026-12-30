@@ -48,20 +48,24 @@ _GAMES_BY_ID = {game["id"]: game for game in GAMES}
 _ACK_TEXT = "I understand the risks and limitations associated with persistent identity profiles."
 
 _WARNING_BODY = (
-    "Temporary profiles are discarded when the environment closes or the app restarts. "
-    "Persistent profiles are saved in this app's profile library and stay until you remove them.\n\n"
-    "Before you continue, read these limits:\n"
-    "- A persistent profile is a simulated identity stored by this app. It does not change your "
-    "physical hardware or Windows identity.\n"
-    "- Some software may not work with virtualised hardware or may detect it. Compatibility is not guaranteed.\n"
-    "- Licensing and activation checks may fail or may treat a virtualised environment as a new device.\n"
-    "- Sign-in and authentication services may block or challenge an unfamiliar device profile.\n"
-    "- Running a virtual machine or vTPM needs extra disk space, memory and virtualization support.\n"
-    "- Data inside the isolated environment can be lost if the environment is reset, damaged or removed.\n"
-    "- A restart may be needed after you change virtualization or vTPM settings.\n"
-    "- Backups cover app profiles and cleaner files only. They do not back up a guest operating system or game saves.\n"
-    "- Using virtualised or modified environments may conflict with third-party terms of service.\n\n"
-    "Only continue if you accept these risks."
+    "A temporary profile is a simulated identity record for this app session only. It is discarded when "
+    "you end the session or close the app. A persistent profile is saved in this app's library on this PC "
+    "and stays until you remove it.\n\n"
+    "This app does not create a virtual machine or an isolated operating system. It stores simulated "
+    "identifiers and never changes your physical hardware or Windows identity. If you export a profile and "
+    "apply it to a separate Hyper-V VM on a suitable host, read these limits:\n"
+    "- Some software may not work in a virtualised environment or may detect it. Compatibility is not guaranteed.\n"
+    "- Licensing and activation checks may fail or may treat a virtual machine as a new device.\n"
+    "- Sign-in and authentication services may block or challenge an unfamiliar device.\n"
+    "- Hyper-V, a virtual machine and vTPM need extra disk space, memory, administrator rights and "
+    "virtualization support. Windows Home cannot run them.\n"
+    "- Data inside a virtual machine can be lost if it is reset, damaged or removed. App backups do not protect it.\n"
+    "- A reboot may be needed after you change virtualization or vTPM settings on that host.\n"
+    "- Backups cover app profiles and Cleaner files only. They do not back up a guest operating system, game installs or game saves.\n"
+    "- Using virtualised or modified environments may conflict with third-party terms of service.\n"
+    "- Hyper-V export here is unverified and applies only static MAC addresses and vTPM to a new empty VM. "
+    "It does not apply board serial, SMBIOS UUID, storage serials, machine ID or computer name inside a guest OS.\n\n"
+    "Only continue if you accept these limits."
 )
 
 
@@ -479,7 +483,15 @@ class FlowMixin:
         outer, inner = self._function_card(parent, "Identity Sandbox", T.AMBER_BRIGHT)
         tk.Label(
             inner,
-            text="Creates an isolated simulated hardware profile for testing. It never changes your real PC.",
+            text="SIMULATION ONLY — NO VM OR OS ISOLATION",
+            font=font(8, "bold"),
+            bg=T.CARD,
+            fg=T.AMBER_BRIGHT,
+            anchor="w",
+        ).pack(fill="x", pady=(S(2), 0))
+        tk.Label(
+            inner,
+            text="Stores a simulated hardware profile for testing and export. It does not start a virtual machine or isolate software, and games or Windows do not see these values.",
             font=font(9),
             bg=T.CARD,
             fg=T.MUTED,
@@ -492,12 +504,12 @@ class FlowMixin:
             (
                 "temporary",
                 "Temporary Profile",
-                "For this session only. Discarded when the environment closes, the app restarts or the session expires. No risk acknowledgement is needed.",
+                "Simulation only. A test record for this app session. Discarded when you end the session, close the app or restart. No risk acknowledgement is needed.",
             ),
             (
                 "persistent",
                 "Persistent Profile",
-                "Saved in the profile library and kept across sessions until you explicitly remove it. Requires a risk acknowledgement before activation.",
+                "Simulation only. Saved in this app's library across app restarts until you remove it. Requires a risk acknowledgement before activation.",
             ),
         ):
             row = tk.Frame(inner, bg=T.SUBTLE_BG, highlightthickness=1, highlightbackground=T.BORDER)
@@ -545,10 +557,10 @@ class FlowMixin:
                 anchor="w",
             ).pack(side="left", fill="x", expand=True)
 
-        fact("Affects", "Only the isolated simulated profile stored by this app. It does not modify hardware, TPM, MAC addresses or Windows settings.")
+        fact("Affects", "Only simulated values stored by this app. No VM or OS is isolated; hardware, TPM, MAC addresses, Windows settings, games and other software are not changed or redirected.")
         fact("Reversible", "Remove the profile in Profiles & Backups. Temporary profiles expire automatically.")
-        fact("Restart", "Not required for the app. A separate VM or vTPM test may need one.")
-        fact("Status", "Identity Sandbox is ready. It needs no game installation and runs independently of Cleaner.")
+        fact("Restart", "Closing the app discards temporary profiles and keeps persistent ones. A separate VM or vTPM host may need a reboot.")
+        fact("Status", "Simulation only. Hyper-V export in Advanced is unverified and applies only MAC addresses and vTPM to a new empty VM.")
         tk.Frame(inner, bg=T.CARD, height=S(2)).pack(fill="x")
         self._flow_launch_btn = self._button(inner, "", self._on_launch_profile, "primary")
         self._flow_launch_btn.pack(fill="x", pady=(S(8), 0))
@@ -561,10 +573,10 @@ class FlowMixin:
             return
         if self._flow_profile_var.get() == "persistent":
             self._enable_button(button, not self._flow_busy, "primary")
-            button.configure(text="Launch Persistent Profile")
+            button.configure(text="Activate Persistent Profile")
         else:
             self._enable_button(button, not self._flow_busy, "primary")
-            button.configure(text="Launch Temporary Profile")
+            button.configure(text="Activate Temporary Profile")
 
     def _on_launch_profile(self) -> None:
         if self._flow_busy or getattr(self, "_cleaner_busy", False):
@@ -623,7 +635,7 @@ class FlowMixin:
         ).pack(fill="x")
         tk.Label(
             inner,
-            text="A persistent profile stays in this app until you remove it. It is an isolated simulation, not a change to your PC.",
+            text="A persistent profile stays in this app until you remove it. It is simulated data only: no virtual machine starts and your PC does not change.",
             font=font(9),
             bg=T.CARD,
             fg=T.MUTED,
@@ -743,7 +755,7 @@ class FlowMixin:
             try:
                 self.service.start_environment()
             except Exception as exc:
-                messagebox.showerror("Hardware Identity Sandbox", f"The test environment could not start.\n\n{exc}", parent=self)
+                messagebox.showerror("Hardware Identity Sandbox", f"The app session could not start.\n\n{exc}", parent=self)
                 return False
         return True
 
@@ -761,7 +773,7 @@ class FlowMixin:
             profile = self.service.generate_profile()
             return {"profile": profile, "mode": "temporary"}
 
-        self._begin_progress(game["id"], "Identity Sandbox — Temporary profile", "Creating isolated temporary profile", worker, self._identity_done, cancellable=False)
+        self._begin_progress(game["id"], "Identity Sandbox — Temporary simulation", "Saving temporary simulated profile", worker, self._identity_done, cancellable=False)
 
     def _start_persistent_profile(self, profile_id: str | None = None) -> None:
         if self._flow_busy or getattr(self, "_cleaner_busy", False):
@@ -783,7 +795,7 @@ class FlowMixin:
                 profile = self.service.save_current()
             return {"profile": profile, "mode": "persistent"}
 
-        self._begin_progress(game["id"], "Identity Sandbox — Persistent profile", "Opening persistent profile from the library", worker, self._identity_done, cancellable=False)
+        self._begin_progress(game["id"], "Identity Sandbox — Persistent simulation", "Loading persistent simulated profile", worker, self._identity_done, cancellable=False)
 
     def _identity_done(self, kind: str, payload) -> None:
         game = _GAMES_BY_ID.get(self._selected_game or "", GAMES[0])
@@ -809,32 +821,40 @@ class FlowMixin:
         persistent = profile.lifetime is Lifetime.SAVED or payload["mode"] == "persistent"
         kind_label = "Persistent" if persistent else "Temporary"
         status_line = (
-            "Active — saved in the profile library. It stays until you remove it in Profiles & Backups."
+            "Saved and active in this app session (simulation). It stays on disk across app restarts until you remove it."
             if persistent
-            else "Active — temporary. It expires when the environment closes or the app restarts."
+            else "Active in this app session only (simulation). It is discarded when you end the session or close the app."
         )
+        scope_line = "Simulation only — no VM or isolated OS is running. Games and Windows do not see these values."
         fields = [
             ("Profile", profile.name),
-            ("Type", f"{kind_label} profile"),
+            ("Type", f"{kind_label} simulated profile"),
             ("Status", status_line),
+            ("Scope", scope_line),
             ("Created", _local_time(profile.created_at)),
             ("Profile ID", profile.profile_id),
-            ("Virtual TPM plan", "Enabled (plan only)" if profile.tpm.enabled else "Disabled"),
+            ("Virtual TPM plan", "Enabled (plan only, not applied)" if profile.tpm.enabled else "Disabled (not applied)"),
         ]
-        warnings = ["A persistent profile stays on disk until you remove it." ] if persistent else []
+        warnings = [
+            "Simulation only: this app stores simulated identifiers. It does not start a VM, isolate software, or change your hardware or Windows identity.",
+            "Hyper-V export is unverified and applies only static MAC addresses and vTPM to a new empty VM. Serial numbers, SMBIOS UUID, machine ID and computer name are not applied inside a guest OS.",
+        ]
+        if persistent:
+            warnings.insert(1, "A persistent simulated profile stays on disk until you remove it.")
         details = [f"{label}: {value}" for label, value in fields]
         details.extend(
             [
                 "",
-                "This isolated profile does not modify your physical hardware or Windows identity.",
+                "This app does not create an isolated environment or modify your physical hardware or Windows identity.",
                 "Open Workspace from Advanced to view or edit simulated values.",
+                "To use a profile with a VM, export a bundle from Advanced > Saved profiles and review provision-hyperv.ps1. It is export-only and unverified.",
             ]
         )
         data = {
             "game_id": game["id"],
             "game_name": game["name"],
-            "operation": f"Identity Sandbox — {kind_label} profile",
-            "status": "Completed",
+            "operation": f"Identity Sandbox — {kind_label} profile (simulation)",
+            "status": "Simulated only",
             "duration_ms": (time.perf_counter() - self._flow_started) * 1000.0 if hasattr(self, "_flow_started") else 0.0,
             "fields": fields,
             "warnings": warnings,
@@ -1242,7 +1262,7 @@ class FlowMixin:
         status = str(data.get("status", "Completed"))
         if status == "Completed":
             color = T.GREEN_BRIGHT
-        elif status in ("Completed with warnings", "Completed with errors", "Cancelled", "Nothing to clean"):
+        elif status in ("Completed with warnings", "Completed with errors", "Cancelled", "Nothing to clean", "Simulated only"):
             color = T.AMBER_BRIGHT if status != "Nothing to clean" else T.MUTED
         else:
             color = T.RED_BRIGHT
@@ -1290,25 +1310,25 @@ class FlowMixin:
             self._button(buttons, "Restore backup...", self._open_flow_cleaner_backups, "secondary").pack(side="left", padx=(S(8), 0))
         self._button(buttons, "Profiles & Backups", lambda: self._show_page("manage"), "secondary").pack(side="left", padx=(S(8), 0))
         if data.get("identity") and self.service.environment_active:
-            self._button(buttons, "Close environment", self._on_flow_close_environment, "secondary").pack(side="right")
+            self._button(buttons, "End session", self._on_flow_close_environment, "secondary").pack(side="right")
 
     def _on_flow_close_environment(self) -> None:
         try:
             expired = self.service.shutdown_environment()
         except Exception as exc:
-            messagebox.showerror("Hardware Identity Sandbox", f"The environment could not be closed.\n\n{exc}", parent=self)
+            messagebox.showerror("Hardware Identity Sandbox", f"The session could not be ended.\n\n{exc}", parent=self)
             return
-        self._toast(f"Environment closed. {expired} temporary profile(s) discarded.")
+        self._toast(f"Session ended. {expired} temporary profile(s) discarded.")
         self.refresh_all()
         if self.current_page == "result" and self._flow_result is not None:
             data = self._flow_result
             if data.get("identity"):
-                closed_note = "Environment closed — temporary profiles were discarded; persistent profiles stay in the library."
+                closed_note = "Session ended — temporary simulated profiles were discarded; persistent profiles stay in the library."
                 data["fields"] = [
                     (label, closed_note if label == "Status" else value)
                     for label, value in data.get("fields", [])
                 ]
-                warning = "The environment is closed. Launch a profile again to reopen it."
+                warning = "The profile session is closed. Activate a profile again to start a new session."
                 if warning not in data.get("warnings", []):
                     data.setdefault("warnings", []).append(warning)
                     data.setdefault("details", []).extend(["", warning])
@@ -1342,7 +1362,7 @@ class FlowMixin:
         _header, actions = self._page_header(
             page,
             "Profiles & Backups",
-            "Manage isolated profiles and backups. Nothing here changes your physical hardware or Windows identity.",
+            "Manage simulated profiles and backups. Nothing here starts a VM or changes your physical hardware or Windows identity.",
         )
         self._button(actions, "All games", lambda: self._show_page("home"), "secondary").pack(side="left")
         self._manage_body = tk.Frame(page, bg=T.BG)
@@ -1363,30 +1383,30 @@ class FlowMixin:
         inner.pack(fill="x", padx=S(16), pady=S(12))
         top = tk.Frame(inner, bg=T.CARD)
         top.pack(fill="x")
-        tk.Label(top, text="Active profile", font=font(11, "bold"), bg=T.CARD, fg=T.TEXT).pack(side="left")
+        tk.Label(top, text="Active simulated profile", font=font(11, "bold"), bg=T.CARD, fg=T.TEXT).pack(side="left")
         if not env_active:
-            status_text, status_color = "Environment closed", T.MUTED
+            status_text, status_color = "Session ended", T.MUTED
         elif active is None:
             status_text, status_color = "No active profile", T.MUTED
         else:
             kind = "Temporary" if active.lifetime is Lifetime.TEMPORARY else "Persistent"
-            status_text, status_color = f"Active · {kind}", T.GREEN_BRIGHT
+            status_text, status_color = f"Active in app session · {kind}", T.GREEN_BRIGHT
         tk.Label(top, text=status_text, font=font(9, "bold"), bg=T.CARD, fg=status_color).pack(side="right")
         if env_active and active is not None:
-            kind = "Temporary profile (discarded when the environment closes)" if active.lifetime is Lifetime.TEMPORARY else "Persistent profile (stays until removed)"
-            detail = f"{active.name} · {kind}\nCreated {_local_time(active.created_at)} · Updated {_local_time(active.updated_at)} · ID {active.profile_id[:8]}"
+            kind = "Temporary simulated profile (discarded when the session ends)" if active.lifetime is Lifetime.TEMPORARY else "Persistent simulated profile (stays until removed)"
+            detail = f"{active.name} · {kind}\nSimulation only — no VM or isolated OS is running.\nCreated {_local_time(active.created_at)} · Updated {_local_time(active.updated_at)} · ID {active.profile_id[:8]}"
             self._manage_active_var.set(detail)
         elif not env_active:
-            self._manage_active_var.set("The test environment is closed. Launch a profile from a game card to open it again.")
+            self._manage_active_var.set("The app session is ended. Activate a simulated profile from a game card to start a new session.")
         else:
-            self._manage_active_var.set("No profile is active. Launch a temporary or persistent profile from a game card.")
+            self._manage_active_var.set("No simulated profile is active. Activate a temporary or persistent profile from a game card.")
         tk.Label(
             inner, textvariable=self._manage_active_var, font=font(9), bg=T.CARD, fg=T.MUTED,
             justify="left", anchor="w", wraplength=S(760),
         ).pack(fill="x", pady=(S(6), S(8)))
         active_buttons = tk.Frame(inner, bg=T.CARD)
         active_buttons.pack(fill="x")
-        self._manage_close_btn = self._button(active_buttons, "Close environment", self._on_flow_close_environment, "secondary")
+        self._manage_close_btn = self._button(active_buttons, "End session", self._on_flow_close_environment, "secondary")
         self._manage_close_btn.pack(side="left")
         self._enable_button(self._manage_close_btn, env_active, "secondary")
         self._button(active_buttons, "Open workspace", lambda: self._show_page("workspace"), "secondary").pack(side="left", padx=(S(8), 0))
@@ -1397,7 +1417,7 @@ class FlowMixin:
         p_inner.pack(fill="both", expand=True, padx=S(16), pady=S(12))
         p_head = tk.Frame(p_inner, bg=T.CARD)
         p_head.pack(fill="x")
-        tk.Label(p_head, text="Persistent profiles", font=font(11, "bold"), bg=T.CARD, fg=T.TEXT).pack(side="left")
+        tk.Label(p_head, text="Persistent simulated profiles", font=font(11, "bold"), bg=T.CARD, fg=T.TEXT).pack(side="left")
         saved = list(service.saved_profiles)
         tk.Label(p_head, text=f"{len(saved)} saved", font=font(9), bg=T.CARD, fg=T.MUTED).pack(side="right")
         tree_frame, tree = self._tree(

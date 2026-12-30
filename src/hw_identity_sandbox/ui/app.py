@@ -524,7 +524,7 @@ class SandboxApp(FlowMixin, tk.Tk):
         self.env_buttons.pack(fill="x")
         self.env_start_btn = tk.Button(
             self.env_buttons,
-            text="Start environment",
+            text="Start session",
             command=self._on_start_env,
             font=font(9, "bold"),
             relief="flat",
@@ -548,8 +548,8 @@ class SandboxApp(FlowMixin, tk.Tk):
         self._page_header(
             page,
             "Workspace",
-            "Compare the physical hardware on this computer with an isolated simulated profile. "
-            "Physical values are read-only. Simulated values never touch the host.",
+            "Compare the physical hardware on this computer with a simulated profile stored by this app. "
+            "Physical values are read-only. Simulated values never touch the host or other software.",
         )
 
         body = tk.Frame(page, bg=T.BG)
@@ -2137,7 +2137,7 @@ class SandboxApp(FlowMixin, tk.Tk):
         self._page_header(
             page,
             "Saved profiles",
-            "Saved profiles are durable and stay across test environment restarts. Temporary profiles never appear here.",
+            "Saved profiles are durable and stay across app session restarts. Temporary simulated profiles never appear here.",
         )
 
         body = tk.Frame(page, bg=T.BG)
@@ -2399,7 +2399,7 @@ class SandboxApp(FlowMixin, tk.Tk):
     def _render_env_status(self) -> None:
         service = self.service
         active = service.environment_active
-        self.env_status_var.set("ENVIRONMENT ACTIVE" if active else "ENVIRONMENT STOPPED")
+        self.env_status_var.set("SIMULATION ACTIVE" if active else "SIMULATION ENDED")
         self.env_dot.configure(fg=T.GREEN_BRIGHT if active else "#F87171")
         self.env_session_var.set(
             f"Session {shorten_session_id(service.session_id)}" if active and service.session_id else "No active session"
@@ -2407,7 +2407,7 @@ class SandboxApp(FlowMixin, tk.Tk):
         self.env_hint_var.set(
             "Temporary profiles expire on restart or shutdown."
             if active
-            else "Generate and save are paused until the environment starts."
+            else "Generate and save are paused until the app session starts."
         )
         for button in (self.env_start_btn, self.env_restart_btn, self.env_shutdown_btn):
             button.pack_forget()
@@ -2489,14 +2489,14 @@ class SandboxApp(FlowMixin, tk.Tk):
                 self.tpm_detail_var.set(
                     "Generate a profile to configure its virtual TPM plan."
                     if active
-                    else "Start the test environment to generate a profile."
+                    else "Start the app session to generate a simulated profile."
                 )
                 self.lifetime_var.set("")
-                self.empty_title_var.set("Test environment stopped" if not active else "No simulated profile")
+                self.empty_title_var.set("App session ended" if not active else "No simulated profile")
                 self.empty_body_var.set(
-                    "Temporary profiles expired when the environment stopped. Start it from the sidebar to begin again."
+                    "Temporary simulated profiles expired when the session ended. Start it from the sidebar to begin again."
                     if not active
-                    else "Select Generate profile to create a temporary identity for this test environment."
+                    else "Select Generate profile to create a temporary simulated profile for this app session."
                 )
                 self.empty_frame.place(relx=0.5, rely=0.5, anchor="center")
             else:
@@ -2595,7 +2595,7 @@ class SandboxApp(FlowMixin, tk.Tk):
             text = (
                 "No saved profile selected.\n\n"
                 "Generate a profile in the Workspace and select Save profile to keep a durable copy here.\n\n"
-                "Saved profiles persist across environment restarts. Temporary profiles expire."
+                "Saved profiles persist across app session restarts. Temporary simulated profiles expire."
             )
         else:
             lines = [
@@ -2894,7 +2894,7 @@ class SandboxApp(FlowMixin, tk.Tk):
         if current.lifetime is Lifetime.TEMPORARY:
             message = (
                 f"Discard temporary profile '{current.name}'?\n\n"
-                "It will be removed from the test environment now. This cannot be undone."
+                "It will be removed from the app session now. This cannot be undone."
             )
         elif service.current_dirty:
             message = (
@@ -3450,15 +3450,15 @@ class SandboxApp(FlowMixin, tk.Tk):
     def _on_start_env(self) -> None:
         self._run_action(
             self.service.start_environment,
-            lambda result: "Test environment started (session "
+            lambda result: "App session started (simulation only, session "
             + shorten_session_id(result.session.session_id)
             + ").",
         )
 
     def _on_restart_env(self) -> None:
         if not self._confirm_env_change(
-            "Restart test environment?",
-            "Restarting starts a fresh test environment and session.",
+            "Restart app session?",
+            "Restarting starts a fresh app session and discards temporary simulated profiles.",
         ):
             return
         result = self._run_action(self.service.restart_environment)
@@ -3470,24 +3470,24 @@ class SandboxApp(FlowMixin, tk.Tk):
             self.refresh_all()
             expired = result.discarded
             self._toast(
-                f"Environment restarted. {expired} temporary profile{'s' if expired != 1 else ''} expired."
+                f"App session restarted. {expired} temporary simulated profile{'s' if expired != 1 else ''} discarded."
                 if expired
-                else "Environment restarted with a fresh session."
+                else "App session restarted with a fresh session."
             )
 
     def _on_shutdown_env(self) -> None:
         if not self._confirm_env_change(
-            "Shut down test environment?",
-            "Shutting down ends the current test environment session.",
+            "End app session?",
+            "Ending the app session discards temporary simulated profiles and closes the profile workspace.",
         ):
             return
         discarded = self._run_action(self.service.shutdown_environment)
         if discarded is not None:
             self.refresh_all()
             self._toast(
-                f"Environment shut down. {discarded} temporary profile{'s' if discarded != 1 else ''} expired."
+                f"App session ended. {discarded} temporary simulated profile{'s' if discarded != 1 else ''} discarded."
                 if discarded
-                else "Environment shut down. Saved profiles are unchanged."
+                else "App session ended. Saved profiles are unchanged."
             )
 
     def _on_save_report(self) -> None:
@@ -3532,7 +3532,7 @@ class SandboxApp(FlowMixin, tk.Tk):
             ):
                 return
             if service.environment_active and (service.temporary_count or service.has_unsaved_changes):
-                lines = ["Closing the app shuts down the test environment."]
+                lines = ["Closing the app ends the app session and discards temporary simulated profiles."]
                 if service.temporary_count:
                     lines.append("Temporary profiles will expire.")
                 if service.has_unsaved_changes and service.current_profile is not None:
