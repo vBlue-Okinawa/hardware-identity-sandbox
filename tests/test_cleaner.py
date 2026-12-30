@@ -780,7 +780,11 @@ class InterruptedRecoveryTests(CleanerTestBase):
         self.assertEqual(len(transactions), 1)
         manifest = json.loads((transactions[0] / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["state"], "in_progress")
-        moved = [p for p in transactions[0].rglob("*") if p.is_file() and p.name != "manifest.json"]
+        moved = [
+            p
+            for p in transactions[0].rglob("*")
+            if p.is_file() and p.name not in ("manifest.json", "journal.jsonl")
+        ]
         self.assertEqual(len(moved), 1)
         self.assertFalse((self.temp / "Rust" / "a.tmp").exists())
 
@@ -1044,6 +1048,13 @@ class MockCleanerFixtureTests(unittest.TestCase):
         self.assertIsNone(mock_cleaner_data_dir_problem(self.data_dir))
         self.assertIsNotNone(mock_cleaner_data_dir_problem(Path(tempfile.gettempdir())))
         self.assertIsNotNone(mock_cleaner_data_dir_problem(Path.home() / "hw-identity-sandbox"))
+        # The fixture helper itself refuses a folder outside a unique temp
+        # folder before it creates any directory.
+        with self.assertRaises(CleanerError):
+            mock_cleaner_paths(Path(tempfile.gettempdir()))
+        with self.assertRaises(CleanerError):
+            mock_cleaner_paths(Path.home() / "hw-identity-sandbox-refused")
+        self.assertFalse((Path.home() / "hw-identity-sandbox-refused").exists())
 
         cleaner = create_mock_cleaner(self.data_dir)
         self.assertTrue(cleaner.isolated)

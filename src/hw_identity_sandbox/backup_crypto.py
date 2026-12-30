@@ -43,7 +43,6 @@ _SCRYPT_P = 1
 _SALT_BYTES = 16
 _NONCE_BYTES = 12
 _MIN_PASSPHRASE_LENGTH = 8
-_MAX_PAYLOAD_BYTES = 2 * 1024 * 1024 * 1024
 
 
 class BackupCryptoError(SandboxError):
@@ -138,8 +137,6 @@ def _derive_key(passphrase: str, salt: bytes, n: int, r: int, p: int) -> bytes:
 
 def protect_bytes_with_passphrase(data: bytes, passphrase: str) -> bytes:
     """Encrypt *data* with a passphrase and return an ``HWIS-ENC2`` payload."""
-    if not data:
-        raise BackupCryptoError("Cannot encrypt empty backup data.")
     phrase = validate_passphrase_for_creation(passphrase)
     AESGCM, _Scrypt, _invalid_tag = _passphrase_imports()
     salt = secrets.token_bytes(_SALT_BYTES)
@@ -228,8 +225,6 @@ if os.name == "nt":
         _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
 
     def _call_dpapi(data: bytes, *, protect: bool) -> bytes:
-        if not data:
-            raise BackupCryptoError("Cannot encrypt or decrypt empty backup data.")
         crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         buffer = ctypes.create_string_buffer(data, len(data))

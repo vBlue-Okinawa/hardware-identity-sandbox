@@ -137,8 +137,11 @@ class PassphraseCryptoTests(unittest.TestCase):
         self.assertIn("at least 8", str(caught.exception))
         with self.assertRaises(backup_crypto.BackupCryptoError):
             backup_crypto.protect_bytes_with_passphrase(b"data", None)  # type: ignore[arg-type]
+        # Empty data encrypts and decrypts with a valid passphrase.
+        empty = backup_crypto.protect_bytes_with_passphrase(b"", "long-enough-pass")
+        self.assertEqual(backup_crypto.unprotect_bytes_with_passphrase(empty, "long-enough-pass"), b"")
         with self.assertRaises(backup_crypto.BackupCryptoError):
-            backup_crypto.protect_bytes_with_passphrase(b"", "long-enough-pass")
+            backup_crypto.protect_bytes_with_passphrase(b"", "short")
 
     @unittest.skipUnless(backup_crypto.passphrase_encryption_available(), "cryptography is not installed")
     def test_self_test_passes_and_reports_ok(self):
@@ -543,6 +546,104 @@ class InterruptedRestoreRecoveryTests(_FixtureCase):
         self.assertFalse(part.exists())
         self.assertEqual((self.temp_rust / "a.tmp").read_bytes(), b"backup-content")
         self.assertFalse(txn.exists())
+
+
+class InterruptedPassphraseCleanupTests(_FixtureCase):
+    """A crash during a passphrase cleanup must leave a restorable backup."""
+
+    def _prepare(self, *, with_journal: bool) -> str:
+        moved_name, kept_name = "m0.tmp", "m1.tmp"
+        write(self.temp_rust / moved_name, b"moved-encrypted-content")
+        write(self.temp_rust / kept_name, b"not-moved-content")
+        cleaner = self.make_cleaner()
+        result = cleaner.clean(cleaner.scan(), [GROUP_RUST], passphrase="recover-pass-9")
+        self.assertTrue(result.backup_id)
+        txn = cleaner.list_backups()[0].path
+        manifest = json.loads((txn / "manifest.json").read_text(encoding="utf-8"))
+        moved_item = next(item for item in manifest["items"] if item["relative"] == moved_name)
+        kept_item = next(item for item in manifest["items"] if item["relative"] == kept_name)
+        # Simulate a crash after the first file moved: the second file was not
+        # moved, so its backup does not exist and its original is still there.
+        txn.joinpath(*Path(kept_item["backup"]).parts).unlink()
+        write(self.temp_rust / kept_name, b"not-moved-content")
+        manifest["state"] = "in_progress"
+        manifest.pop("completed_at", None)
+        manifest["moved_files"] = 0
+        if with_journal:
+            (txn / "journal.jsonl").write_text(json.dumps(moved_item) + "\n", encoding="utf-8")
+        # A live crash manifest has planned items only, without file metadata.
+        for item in manifest["items"]:
+            for key in ("sha256", "encrypted", "backup_size"):
+                item.pop(key, None)
+        (txn / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return txn.name
+
+    def _assert_recovered(self, *, with_journal: bool) -> None:
+        txn_id = self._prepare(with_journal=with_journal)
+        second = self.make_cleaner()
+        records = second.list_backups()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].backup_id, txn_id)
+        self.assertEqual(records[0].file_count, 1)
+        self.assertEqual(records[0].encryption, "passphrase")
+        self.assertTrue(
+            any("passphrase-encrypted cleanup" in message and "restorable backup" in message for message in second._startup_recovered),
+            second._startup_recovered,
+        )
+        report = second.verify_backups(passphrase="recover-pass-9")
+        if with_journal:
+            self.assertEqual((report.verified, report.legacy, report.failed), (1, 0, 0), report.issues)
+        else:
+            self.assertEqual((report.verified, report.legacy, report.failed), (0, 1, 0), report.issues)
+        wrong = second.restore_backup(txn_id, passphrase="wrong-passphrase")
+        self.assertFalse(wrong.ok)
+        self.assertEqual(second.list_backups()[0].file_count, 1)
+        restored = second.restore_backup(txn_id, passphrase="recover-pass-9")
+        self.assertTrue(restored.ok, msg=restored.message)
+        self.assertEqual(restored.restored_files, 1)
+        self.assertEqual((self.temp_rust / "m0.tmp").read_bytes(), b"moved-encrypted-content")
+        self.assertEqual((self.temp_rust / "m1.tmp").read_bytes(), b"not-moved-content")
+        self.assertEqual(second.list_backups(), [])
+
+    def test_interrupted_passphrase_cleanup_with_journal_becomes_restorable_backup(self):
+        self._assert_recovered(with_journal=True)
+
+    def test_interrupted_passphrase_cleanup_without_journal_is_still_restorable(self):
+        self._assert_recovered(with_journal=False)
+
+
+class EncryptedEmptyFileTests(_FixtureCase):
+    """Empty files must clean, verify and restore with encryption on."""
+
+    def _roundtrip(self, *, passphrase: str | None) -> None:
+        write(self.temp_rust / "empty.log", b"")
+        write(self.temp_rust / "full.log", b"payload-data")
+        cleaner = self.make_cleaner()
+        if passphrase is None:
+            if not backup_crypto.encryption_available():
+                self.skipTest("Windows DPAPI is not available")
+            cleaner.update_backup_encryption(True)
+        result = cleaner.clean(cleaner.scan(), [GROUP_RUST], passphrase=passphrase)
+        self.assertEqual(result.errors, ())
+        self.assertEqual(result.file_count, 2)
+        self.assertTrue(result.backup_id)
+        self.assertFalse((self.temp_rust / "empty.log").exists())
+        record = cleaner.list_backups()[0]
+        self.assertEqual(record.encryption, "passphrase" if passphrase is not None else "dpapi")
+        report = cleaner.verify_backups(passphrase=passphrase)
+        self.assertEqual((report.verified, report.locked, report.failed), (1, 0, 0), report.issues)
+        restored = cleaner.restore_backup(result.backup_id, passphrase=passphrase)
+        self.assertTrue(restored.ok, msg=restored.message)
+        self.assertEqual((self.temp_rust / "empty.log").read_bytes(), b"")
+        self.assertEqual((self.temp_rust / "full.log").read_bytes(), b"payload-data")
+
+    def test_passphrase_encrypted_empty_file_roundtrip(self):
+        if not backup_crypto.passphrase_encryption_available():
+            self.skipTest("cryptography is not installed")
+        self._roundtrip(passphrase="empty-pass-99")
+
+    def test_dpapi_encrypted_empty_file_roundtrip(self):
+        self._roundtrip(passphrase=None)
 
 
 if __name__ == "__main__":

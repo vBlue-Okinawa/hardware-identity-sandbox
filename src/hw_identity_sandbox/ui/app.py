@@ -1417,6 +1417,8 @@ class SandboxApp(tk.Tk):
             self._render_cleaner()
             messagebox.showerror(APP_NAME, f"Cleaner failed.\n\n{error}", parent=self)
             return
+        # Do not keep the passphrase in the entry after a finished cleanup.
+        self.cleaner_passphrase_var.set("")
         self.cleaner_result_var.set(self._cleaner_clean_summary(result))
         self.cleaner_status_var.set("Cleanup complete. Refreshing preview...")
         self._cleaner_plan = None
@@ -2363,7 +2365,11 @@ class SandboxApp(tk.Tk):
             self._render_compatibility()
             self._refresh_cleaner_backups()
             self._render_cleaner()
-            self._render_diagnostics()
+            # Build the diagnostic report only while the Diagnostics page is
+            # visible. The report runs the encryption self-test, which loads
+            # the cryptography package (about 35 MB and 300 ms at startup).
+            if self.current_page == "diagnostics":
+                self._render_diagnostics()
         finally:
             self._rendering = False
 

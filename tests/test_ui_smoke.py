@@ -660,8 +660,8 @@ class UiSmokeTests(unittest.TestCase):
         self.assertFalse(source.exists())
         self.assertIn("backup", app.cleaner_result_var.get().lower())
         self.assertEqual(app._cleaner_backups[0].encryption, "passphrase")
-        # The passphrase is not saved in the entry or in settings.json.
-        app.cleaner_passphrase_var.set("")
+        # The passphrase is cleared from the entry and not saved in settings.json.
+        self.assertEqual(app.cleaner_passphrase_var.get(), "")
         settings_text = (self.service.data_dir / "settings.json").read_text(encoding="utf-8") if (self.service.data_dir / "settings.json").exists() else ""
         self.assertNotIn("ui-passphrase-9", settings_text)
 

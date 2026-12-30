@@ -3,7 +3,8 @@
 ``--mock-cleaner`` uses this module to run the Cleaner against fixture folders
 inside the chosen data folder instead of the real computer. All fixture files
 are synthetic and stay inside ``<data_dir>/fixture-env``; the Cleaner isolation
-boundary is the data folder itself.
+boundary is the parent of the data folder, which must be a unique folder below
+the system temporary folder.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..isolation import is_boundary_root, is_under_system_temp, system_temp_root
-from .service import CleanerService
+from .service import CleanerError, CleanerService
 
 FIXTURE_DIR_NAME = "fixture-env"
 _MARKER_NAME = ".seeded"
@@ -75,6 +76,9 @@ def _seed_fixture(env_root: Path) -> None:
 
 def mock_cleaner_paths(data_dir: Path | str) -> tuple[Path, dict[str, str]]:
     """Return the fixture root and the environment map for it."""
+    problem = mock_cleaner_data_dir_problem(data_dir)
+    if problem is not None:
+        raise CleanerError(problem)
     root = Path(data_dir).expanduser() / FIXTURE_DIR_NAME
     for folder in _ENV_FOLDERS:
         (root / folder).mkdir(parents=True, exist_ok=True)

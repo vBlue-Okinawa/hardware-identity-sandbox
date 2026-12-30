@@ -287,7 +287,7 @@ Version 1.5.0 adds portable passphrase backups, safe cancellation with restore c
 
 ### Tests, build and visual review
 
-- Full suite: **263 tests**, `OK` (`Ran 263 tests in 39.181s`). `ruff check src tests --select F,E9` passed. Final build: `scripts\build.ps1` ran all 263 tests and built `dist\HWIdentitySandbox.exe` (14,992,033 bytes, 14.3 MB, version 1.5.0, unsigned).
+- Full suite: **267 tests**, `OK` (`Ran 267 tests in 27.346s`). `ruff check src tests --select F,E9` passed. Final build after audit fixes: `scripts\build.ps1` ran all 267 tests and built `dist\HWIdentitySandbox.exe` (14,995,414 bytes, 14.3 MB, version 1.5.0, unsigned).
 - `--version` returned `Hardware Identity Sandbox 1.5.0`. Headless `--mock-inventory --diagnostics --report-out` with a temporary data folder exited 0 and included `Build mode: frozen executable`, `Passphrase backup encryption: available (self-test ok)`, `Backup encryption: off; passphrase encryption: available; checksum: SHA-256` and the vTPM readiness detail. Logs and reports contained no raw physical identifiers.
 - **Packaged 1.5.0 visual review (100% scaling, 1920x1080 display, temp data folders only):**
   - Mock inventory: Workspace page; generated a temporary profile; saved and edited a saved profile; Saved profiles and **Backups...** dialog showed one backup and `Integrity check: 1 verified, 0 legacy, 0 failed (1.1 KB)`.
@@ -304,25 +304,40 @@ Version 1.5.0 adds portable passphrase backups, safe cancellation with restore c
 
 | Measurement | 1.2.0 | 1.3.0 | 1.4.0 | 1.5.0 | Note |
 |---|---:|---:|---:|---:|---|
-| Executable size | 10.75 MB | 10.56 MB | 10.6 MB | 14.3 MB | `cryptography` bundled; 14,992,033 bytes |
-| Cleaner scan | 914 ms | 933.8 ms | 693.8 ms | 933.9 ms | slower than 1.4.0 run; recorded as measured |
-| Cleanup + backup | 1,740 ms | 1,500.8 ms | 2,546.5 ms | 3,581.7 ms | no algorithm change explains the difference beyond machine load |
-| Restore | 1,850 ms | 1,543.3 ms | 3,656.1 ms | 5,489.4 ms | recorded as measured |
-| GUI window ready | 664 ms | 670.9 ms | 717.1 ms | 1,023.5 ms | larger archive + crypto import for diagnostics self-test |
-| GUI peak working set | 47.1 MB | 47.2 MB | 47.5 MB | 82.6 MB | `cryptography` loaded during startup diagnostics render |
-| Headless diagnostics | 875 ms / 36.4 MB | 961.8 ms / 36.5 MB | 897.0 ms / 36.7 MB | 1,411.2 ms / 71.6 MB | archive extraction + crypto self-test |
+| Executable size | 10.75 MB | 10.56 MB | 10.6 MB | 14.3 MB | `cryptography` bundled; 14,995,414 bytes |
+| Cleaner scan | 914 ms | 933.8 ms | 693.8 ms | 709.1 ms | within run noise of 1.4.0 |
+| Cleanup + backup | 1,740 ms | 1,500.8 ms | 2,546.5 ms | 3,335.8 ms | per-file SHA-256 + per-file journal write |
+| Restore | 1,850 ms | 1,543.3 ms | 3,656.1 ms | 4,155.1 ms | per-file SHA-256 verification |
+| GUI window ready | 664 ms | 670.9 ms | 717.1 ms | 666.6 ms | diagnostics deferred until its page opens |
+| GUI peak working set | 47.1 MB | 47.2 MB | 47.5 MB | 44.3 MB | `cryptography` not loaded at startup |
+| Headless diagnostics | 875 ms / 36.4 MB | 961.8 ms / 36.5 MB | 897.0 ms / 36.7 MB | 1,283.2 ms / 71.5 MB | archive extraction + encryption self-test |
 
-These numbers are machine-specific and were not improved in 1.5.0. Passphrase encryption itself is explicit (only runs when a passphrase is supplied); the startup/memory increase comes from rendering diagnostics with the self-test at startup.
+These numbers are machine-specific. Earlier 1.5.0 measurements before the audit fixes (scan 933.9 ms, clean 3,581.7 ms, restore 5,489.4 ms, GUI ready 1,023.5 ms, GUI peak 82.6 MB, headless 1,411.2 ms / 71.6 MB) included a startup diagnostics render that loaded `cryptography`; the final build renders diagnostics only on the Diagnostics page, so GUI startup and memory are at or below 1.4.0. Clean and restore remain slower than 1.4.0 because every clean writes per-file SHA-256 metadata and a journal line and restore verifies SHA-256. Passphrase encryption is explicit (only runs when a passphrase is supplied).
 
 ### Remaining limits in 1.5.0
 
-- Performance and executable size regressed against 1.4.0 as measured above; no optimisation was attempted after the regression was observed.
+- Passphrase encryption derives a separate scrypt key per file (about 40-50 ms per file on the development PC); a passphrase clean, restore or verify of thousands of files takes minutes. Benchmarks cover unencrypted backups only.
+- A single backup file is read fully into memory during encryption or decryption, so very large backup files are not supported.
+- Verify all accepts one passphrase. A backup created with a different passphrase counts as failed, not locked.
+- Clean and restore are slower than 1.4.0, headless diagnostics is slower and uses more memory because it runs the encryption self-test, and the executable grew from 10.6 MB to 14.3 MB because of `cryptography`.
 - Saved-profile backups still lack passphrase support; no password-strength meter; anyone with the passphrase can decrypt the backup.
 - Cancellation is between files only; a single large-file encryption/hash/move cannot be interrupted mid-step; encryption of a single huge file can block its job until done.
+- A crash between restoring an encrypted file and removing its backup file can leave both; recovery keeps the backup item and the next restore reports a conflict instead of overwriting (safe, not exact).
 - Real Hyper-V/vTPM execution, real non-100% DPI by eye, real Rust/Robrun layouts beyond the verified installs and the install fixtures, and non-English Windows remain unverified.
 - The packaged exe was not exercised against a real game folder with the real-host confirmation dialog; all clean operations used fixture data.
 - The executable is unsigned. No purchase or certificate was made.
 
 ### Independent audit (1.5.0)
 
-See the audit result appended below after the final audit run.
+An independent auditor ran at HEAD `3d23b7e` before the fixes above. It ran only `ruff check src tests --select F,E9` (passed) and the full unittest suite (263 tests, OK), plus read-only file and git inspection; it ran no cleaner scripts, no GUI and no exe. Scores: SPEC 6/10, DESIGN 4/10, CORRECTNESS 5/10, QUALITY 5/10.
+
+Defects fixed after the audit:
+
+- **P1 data-recovery dead end:** a forced stop during a passphrase-encrypted cleanup left `needs_attention` files that the app could not restore. Clean now writes a per-file `journal.jsonl` entry; recovery promotes moved files to a completed, restorable passphrase backup, leaves never-moved files in place, and messages the user to enter the passphrase. Covered by two tests with and without a journal line.
+- **Empty files failed with encryption on:** passphrase and DPAPI encryption rejected 0-byte data. Both now encrypt/decrypt empty data, and a test cleans and restores empty and non-empty files with passphrase and DPAPI.
+- **Fixture boundary:** `mock_cleaner_paths()` refused nothing itself. It now calls `mock_cleaner_data_dir_problem()` before creating any folder; covered by a test. The module docstring boundary text was corrected.
+- **Passphrase retained in the entry:** the Cleaner passphrase field is now cleared after a completed cleanup; the UI test asserts this.
+- **Startup regression:** diagnostics now render only on the Diagnostics page, removing the startup `cryptography` import (GUI ready 1,023.5 -> 666.6 ms, GUI peak 82.6 -> 44.3 MB).
+- **Docs:** corrected the claim that the real-host Clean confirmation was inspected in the packaged app; the native dialog inspected there was Restore. Removed the unused `_MAX_PAYLOAD_BYTES` constant.
+
+Audit findings left open and documented above: per-file scrypt derivation cost, whole-file memory use, single-passphrase Verify all, restore crash window after writing the destination, duplicated backup-file crypto paths across preflight/restore/verify, and large-module structure (`service.py`, `ui/app.py`). A follow-up regression audit ran after these fixes (see below).

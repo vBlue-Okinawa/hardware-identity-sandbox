@@ -860,6 +860,29 @@ class CleanerService:
                             removed_bytes += actual_size
                             stored_bytes += backup_size
                             stored_items.append(item)
+                            # Per-file journal: if this process dies during an
+                            # encrypted cleanup, recovery can promote the moved
+                            # files to a restorable backup without the key.
+                            try:
+                                entry = {
+                                    key: item.get(key)
+                                    for key in (
+                                        "root",
+                                        "relative",
+                                        "backup",
+                                        "size",
+                                        "sha256",
+                                        "encrypted",
+                                        "backup_size",
+                                        "group",
+                                        "rule_id",
+                                        "title",
+                                    )
+                                }
+                                with open(txn / "journal.jsonl", "a", encoding="utf-8") as journal_handle:
+                                    journal_handle.write(json.dumps(entry, separators=(",", ":")) + "\n")
+                            except OSError:
+                                pass
                         except (OSError, BackupCryptoError) as exc:
                             try:
                                 temp_path.unlink()
@@ -874,6 +897,10 @@ class CleanerService:
                     manifest["stored_bytes"] = stored_bytes
                     manifest["completed_at"] = utc_now()
                     atomic_write_json(manifest_path, manifest)
+                    try:
+                        (txn / "journal.jsonl").unlink()
+                    except OSError:
+                        pass
                     if removed_files > 0:
                         backup_id = txn_id
                     else:
@@ -1143,7 +1170,10 @@ class CleanerService:
                         # An interrupted in-progress manifest has no checksum yet
                         # and may hold a stale pre-move size (for example a log
                         # that grew). Rollback trusts the backed-up plaintext.
-                        if in_progress and expected_sha is None:
+                        if expected_sha is None:
+                            # Promoted legacy backups and interrupted encrypted
+                            # cleanups have no stored checksum yet: trust the
+                            # decrypted plaintext length instead.
                             expected_size = len(plaintext)
                         if len(plaintext) != expected_size:
                             errors.append(
@@ -1386,6 +1416,16 @@ class CleanerService:
                 continue
             if state != "in_progress":
                 continue
+            if manifest.get("encryption") == "passphrase":
+                # No passphrase is stored, so the moved files cannot be rolled
+                # back automatically. Promote the moved files to a completed
+                # backup that the user can restore with the passphrase.
+                promoted_messages, promoted_warnings = self._promote_interrupted_passphrase_locked(
+                    txn, manifest, manifest_path, approved
+                )
+                messages.extend(promoted_messages)
+                warnings.extend(promoted_warnings)
+                continue
             self._remove_restore_parts(manifest["items"], approved)
             restored, _bytes, conflicts, errors, _interrupted = self._restore_items(
                 txn, manifest["items"], approved, in_progress=True
@@ -1414,6 +1454,120 @@ class CleanerService:
                     f"Interrupted cleanup '{txn.name}' needs attention: {restored} file(s) restored, "
                     f"{len(conflicts)} existing destination(s), {len(errors)} error(s). The backup was kept."
                 )
+        return messages, warnings
+
+    def _promote_interrupted_passphrase_locked(
+        self, txn: Path, manifest: dict, manifest_path: Path, approved: set[str]
+    ) -> tuple[list[str], list[str]]:
+        """Keep files moved by an interrupted passphrase cleanup as a backup.
+
+        The passphrase is not stored, so an automatic rollback is impossible.
+        The per-file journal gives each moved file its checksum and size. The
+        transaction becomes a completed backup that can be restored with the
+        passphrase. Files that were never moved stay in place and are left out.
+        """
+        messages: list[str] = []
+        warnings: list[str] = []
+        journal: dict[str, dict] = {}
+        journal_path = txn / "journal.jsonl"
+        if journal_path.is_file() and not _is_link(journal_path):
+            try:
+                lines = journal_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                lines = []
+            for line in lines:
+                try:
+                    entry = json.loads(line)
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(entry, dict) and isinstance(entry.get("backup"), str):
+                    journal[entry["backup"]] = entry
+        promoted: list[dict] = []
+        problems: list[str] = []
+        items = manifest.get("items", [])
+        if not isinstance(items, list):
+            items = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            root = Path(str(item.get("root", "")))
+            relative = str(item.get("relative", ""))
+            backup_rel = item.get("backup")
+            source = _safe_join(root, relative)
+            backup = _safe_join(txn, str(backup_rel)) if isinstance(backup_rel, str) else None
+            if _norm(root) not in approved or source is None or backup is None or not _is_within(backup, txn):
+                problems.append(f"Interrupted cleanup has an unsafe entry: {relative or '?'}")
+                continue
+            try:
+                present = backup.is_file() and not _is_link(backup)
+            except OSError:
+                present = False
+            if not present:
+                # This file was never moved; its original is still in place.
+                continue
+            merged = dict(item)
+            entry = journal.get(str(backup_rel))
+            if entry is not None:
+                for key in ("size", "sha256", "encrypted", "backup_size", "group", "rule_id", "title"):
+                    if key in entry:
+                        merged[key] = entry[key]
+            sha = merged.get("sha256")
+            if not isinstance(sha, str) or len(sha) != 64:
+                merged.pop("sha256", None)
+            merged["encrypted"] = True
+            try:
+                merged["backup_size"] = backup.stat().st_size
+            except OSError:
+                pass
+            promoted.append(merged)
+        if problems:
+            manifest["state"] = "needs_attention"
+            manifest["recovery_errors"] = problems[:20]
+            manifest["recovered_at"] = utc_now()
+            try:
+                atomic_write_json(manifest_path, manifest)
+            except Exception:
+                pass
+            warnings.append(
+                f"Interrupted passphrase-encrypted cleanup '{txn.name}' needs attention: "
+                f"{len(problems)} problem(s). The backup was kept."
+            )
+            return messages, warnings
+        if not promoted:
+            try:
+                shutil.rmtree(txn)
+            except OSError:
+                warnings.append(
+                    f"Interrupted cleanup '{txn.name}' moved no files, but its empty folder could not be removed."
+                )
+            else:
+                messages.append(
+                    f"Recovered an interrupted cleanup ({txn.name}): no files had moved and the empty transaction was removed."
+                )
+            return messages, warnings
+        manifest["state"] = "completed"
+        manifest["items"] = promoted
+        manifest["moved_files"] = len(promoted)
+        manifest["removed_bytes"] = sum(int(item.get("size", 0) or 0) for item in promoted)
+        manifest["stored_bytes"] = sum(int(item.get("backup_size", 0) or 0) for item in promoted)
+        manifest["completed_at"] = utc_now()
+        manifest["recovered_after_interrupt"] = True
+        try:
+            atomic_write_json(manifest_path, manifest)
+        except Exception as exc:
+            warnings.append(
+                f"Recovered interrupted cleanup '{txn.name}' but could not update its record: {exc}"
+            )
+            return messages, warnings
+        try:
+            journal_path.unlink()
+        except OSError:
+            pass
+        messages.append(
+            f"Recovered an interrupted passphrase-encrypted cleanup ({txn.name}): "
+            f"{len(promoted)} file(s) are kept in a restorable backup. "
+            "Enter the backup passphrase to restore them."
+        )
         return messages, warnings
 
     def recover_interrupted(self) -> tuple[str, ...]:
@@ -1846,7 +2000,7 @@ class CleanerService:
                                 except BackupCryptoError as exc:
                                     problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' cannot be decrypted: {exc}"
                                     break
-                                if len(plaintext) != expected_size:
+                                if expected_sha is not None and len(plaintext) != expected_size:
                                     problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' has the wrong size."
                                     break
                                 if (

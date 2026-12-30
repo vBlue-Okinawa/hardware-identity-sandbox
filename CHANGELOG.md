@@ -30,20 +30,33 @@ All notable changes to Hardware Identity Sandbox. Version numbers match the appl
 
 ### Tests, build and documentation
 
-- Test suite grew from 182 to **263 tests**: `tests/test_passphrase_recovery.py` (22), `tests/test_install_compatibility.py` (20), `tests/test_hyperv_mock.py` (36), `tests/test_cleaner.py` mock fixture tests (2), and one new UI passphrase test. Final build: `scripts\build.ps1` ran all 263 tests in 39.181 s and built `dist\HWIdentitySandbox.exe` (14,992,033 bytes, 14.3 MB, version 1.5.0, unsigned).
+- Test suite grew from 182 to **267 tests**: `tests/test_passphrase_recovery.py` (26), `tests/test_install_compatibility.py` (20), `tests/test_hyperv_mock.py` (36), `tests/test_cleaner.py` mock fixture tests (2), and one new UI passphrase test. Final build after audit fixes: `scripts\build.ps1` ran all 267 tests in 27.346 s and built `dist\HWIdentitySandbox.exe` (14,995,414 bytes, 14.3 MB, version 1.5.0, unsigned).
 - `--version` returns `Hardware Identity Sandbox 1.5.0`. Headless `--mock-inventory --diagnostics --report-out` exits 0 and includes `Passphrase backup encryption: available (self-test ok)`, `Backup encryption: off; passphrase encryption: available; checksum: SHA-256` and the vTPM readiness detail. `ruff --select F,E9` passes.
 - New `docs/SIGNING.md` records signing options (SignPath Foundation, Certum OSS, Azure Trusted Signing, Store/MSIX) and states that the build is still unsigned.
 
-### Performance (same 4,001-file fixture and script as 1.4.0)
+### Audit fixes
 
-- Scan: 933.9 ms (1.4.0: 693.8 ms). Cleanup + backup: 3,581.7 ms (2,546.5 ms). Restore: 5,489.4 ms (3,656.1 ms). These runs are slower than 1.4.0 on the same machine; no algorithm change explains the cleaner difference beyond machine load, so it is recorded as measured, not as an improvement.
-- Packaged GUI ready 1,023.5 ms (1.4.0: 717.1 ms), GUI peak 82.6 MB (47.5 MB), headless diagnostics 1,411.2 ms / 71.6 MB (897.0 ms / 36.7 MB), executable 14.3 MB (10.6 MB). The larger archive and the `cryptography` import for the diagnostics passphrase self-test add startup time and memory. These were not optimized further in 1.5.0.
+- Interrupted passphrase-encrypted cleanup recovery: clean writes a small per-file `journal.jsonl` entry after each moved file. If the process stops before the cleanup finishes, the next start promotes the moved files to a completed, restorable passphrase backup instead of a hidden `needs_attention` folder. Files that were never moved stay in place. Without a journal line the backup is still restorable and reports as legacy.
+- Empty files (0 bytes) now encrypt, clean, verify and restore with passphrase and DPAPI encryption. Earlier builds reported `Cannot encrypt empty backup data` for them.
+- The passphrase field is cleared after a finished cleanup; the passphrase is never kept in the entry, settings or logs.
+- `mock_cleaner_paths()` now refuses a data folder outside a unique system-temp folder itself, before it creates any directory, and an unused payload-size constant was removed.
+- GUI startup no longer renders the Diagnostics report until the Diagnostics page is opened. The report runs the passphrase encryption self-test, which loads `cryptography`; deferring it removes about 38 MB and 350 ms from GUI startup. Actions that update diagnostics still render it when the page is visible.
+- Documentation corrections: the real-host Clean confirmation dialog was not shown in the packaged app (fixture mode skips it; real-Tk tests cover it); the native Yes/No dialog inspected in the packaged app was the Restore confirmation.
+
+### Performance (same 4,001-file fixture and script as 1.4.0; final build after audit fixes)
+
+- Scan: 709.1 ms (1.4.0: 693.8 ms). Cleanup + backup: 3,335.8 ms (2,546.5 ms). Restore: 4,155.1 ms (3,656.1 ms). Clean and restore are slower than 1.4.0 because every clean writes a per-file journal record and every clean/restore reads each file for SHA-256; these are real costs, recorded as measured.
+- Packaged GUI ready 666.6 ms (1.4.0: 717.1 ms), GUI peak 44.3 MB (47.5 MB), headless diagnostics 1,283.2 ms / 71.5 MB (897.0 ms / 36.7 MB), executable 14.3 MB (10.6 MB). Deferring the diagnostics render until its page opens removed the startup and memory regression. Headless diagnostics is still slower and uses more memory because it runs the encryption self-test, and the executable is larger because it bundles `cryptography`.
+- Earlier 1.5.0 measurements before these fixes (scan 933.9 ms, clean 3,581.7 ms, restore 5,489.4 ms, GUI ready 1,023.5 ms, GUI peak 82.6 MB, headless 1,411.2 ms / 71.6 MB) are superseded by the final numbers above.
 
 ### Known limits in 1.5.0
 
 - Passphrase encryption uses scrypt and AES-GCM but does not add a password-strength meter; anyone with the passphrase can decrypt the backup. Saved-profile backups do not support passphrases. The executable is unsigned.
+- Passphrase encryption derives a separate scrypt key per file (about 40-50 ms per file on the development PC); a passphrase clean, restore or verify of thousands of files takes minutes. Benchmarks measure unencrypted backups only.
+- A single backup file is read fully into memory during encryption/decryption; very large backup files are not supported.
+- Verify all accepts one passphrase. A backup created with a different passphrase counts as failed, not locked.
+- Clean and restore are slower than 1.4.0 as measured above (SHA-256 reads and the per-file journal). Headless diagnostics is slower and larger because it runs the encryption self-test, and the executable grew from 10.6 MB to 14.3 MB because of `cryptography`.
 - Cancellation applies between files. A single file move or hash cannot be interrupted mid-step; encryption of a single very large file is not cancellable.
-- Performance is slower than 1.4.0 as measured above. The executable grew from 10.6 MB to 14.3 MB because of `cryptography`.
 - Real Hyper-V/vTPM execution, real non-100% DPI by eye, and real game-layout variants beyond isolated fixtures remain unverified. Hyper-V and install tests are mocked or fixture-based.
 - The 1.3.0 incident disclosure is unchanged and preserved below and in the QA report.
 
