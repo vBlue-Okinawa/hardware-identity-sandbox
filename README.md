@@ -4,11 +4,13 @@ A lightweight Windows desktop app for safe game maintenance and simulated identi
 
 **Minimalistic in operation. Informative in presentation. Reliable underneath.**
 
-Version 1.7.0. Windows 10 or 11, 64-bit. No Python installation is needed for the packaged app.
+Version 1.8.0. Windows 10 or 11, 64-bit. No Python installation is needed for the packaged app.
 
 ![Game selection screen](docs/screenshots/home.png)
 
-Version 1.7.0 introduces a redesigned game-first interface: a compact dark window with a custom title bar, near-black backgrounds, charcoal rounded panels, muted purple accents, a footer status line with the app version, and dedicated management pages for Profiles, Backups and Settings.
+Version 1.7.0 introduced a redesigned game-first interface: a compact dark window with a custom title bar, near-black backgrounds, charcoal rounded panels, muted purple accents, a footer status line with the app version, and dedicated management pages for Profiles, Backups and Settings.
+
+Version 1.8.0 is a visual refinement pass on that same design. It adds DPI-aware original artwork (higher-resolution cards, banners and compact logos), rounded selection and hover highlighting that follows the card corners, more consistent borders, alignment, spacing, typography and button sizing, and removes clipped or stale highlight artefacts. Layout, navigation, the black and purple colour scheme, window size, wording and all backend behaviour are unchanged.
 
 ## Overview
 
@@ -36,7 +38,7 @@ Do not treat the identity profiles as a working spoofing or anti-cheat tool. The
 
 ## Download and launch
 
-1. Download `HWIdentitySandbox-1.7.0-win64.zip` from the latest GitHub release (not yet published; see the handover notes).
+1. Download `HWIdentitySandbox-1.8.0-win64.zip` from the latest GitHub release (not yet published; see the handover notes).
 2. Extract the ZIP to any folder (for example `Desktop\HWIdentitySandbox`).
 3. Run `HWIdentitySandbox.exe`.
 
@@ -66,7 +68,11 @@ Requirements: Windows 10 or 11 (64-bit), about 100 MB free disk space for the ap
 |---|---|
 | ![Backups](docs/screenshots/backups.png) | ![Settings](docs/screenshots/settings.png) |
 
-Screenshots show the real Tk application in mock mode with `--mock-cleaner` fixture data captured by the development screenshot driver at 100% scaling. No real game files or physical identifiers are shown.
+| Rust game screen | Before (1.7.0) and after (1.8.0) comparison |
+|---|---|
+| ![Rust game functions](docs/screenshots/game-functions-rust.png) | [![Before and after comparison](docs/screenshots/before-after.jpg)](docs/screenshots/before-after.jpg) |
+
+Screenshots show the real Tk application in mock mode with `--mock-cleaner` fixture data, captured at 100% scaling from an actual run (development screenshot driver, not the packaged executable). No real game files or physical identifiers are shown. `docs/screenshots/before/` keeps the previous 1.7.0 captures for comparison. `docs/screenshots/qa/` contains captures at 125% and 150% Windows display scaling and at the minimum window size (1040x680).
 
 ## How to use
 
@@ -137,7 +143,15 @@ If automatic detection fails, use **Folders...** on the game screen to add a cus
 
 ## Artwork
 
-The bundled cover and banner images in `src/hw_identity_sandbox/ui/assets/` (`robrun.png`, `rust.png`, `robrun-banner.png`, `rust-banner.png`) were cropped from the supplied definitive UI reference image using a development-only Pillow script. They contain the ROB RUN artwork specified by the reference and Rust artwork; no Roblox logo is used. They are bundled locally, loaded without internet access and shown at their original aspect ratio. Replace these files with approved artwork (same file names) to change the covers; no code change is needed. Pillow is not a runtime or build dependency.
+All artwork is local and bundled in `src/hw_identity_sandbox/ui/assets/<game>/` for game ids `robrun` and `rust`. Each game has three kinds (`card`, `banner`, `logo`) at five DPI scales (`1x`, `1.25x`, `1.5x`, `1.75x`, `2x`): 30 PNG files in total. The UI chooses the nearest scale variant for the current Windows display scaling, so the artwork stays sharp at 100%, 125%, 150% and higher settings. Logical sizes are 330x74 for cards, 1100x220 for banners and 92x22 for compact logos. All variants keep the original aspect ratio. The image data is loaded by Tk `PhotoImage` at runtime; there are no external image URLs and Pillow is not a runtime or build dependency. All 30 files are included in the packaged executable.
+
+**Game branding and source of each asset:**
+
+- **ROB RUN (`robrun`):** the card and banner show an original warm desert/settlement scene with a lone traveler silhouette and the white italicised split `ROB RUN` wordmark. The compact logo is the same white italicised `ROB RUN` wordmark. No Roblox logo is used. The artwork is original and was generated locally with `scripts/generate_artwork.py`; it is not official Kefir artwork.
+- **Rust (`rust`):** the card and banner show an original misty forest and industrial outpost scene combined with the Rust logo mark. The logo mark was rendered from the public-domain Wikimedia Commons `Rust_vector_logo.svg` source, stored locally as `scripts/artwork_sources/rust_logo.png` (14 KB) and composited into the local PNGs. The compact logo is the Rust wordmark. It is not official Facepunch key art.
+- **Licensing limitation:** official Kefir (ROB RUN) and Facepunch (Rust) artwork is not bundled because this project has no permission or licence that clearly allows redistributing it. The bundled scenes and wordmarks are original permitted stand-ins. They are honest representations of each game, not copied store or press-kit artwork. No game's branding is reused for another game. The Profiles page stays app-branded because profile records are not tied to one game.
+
+`scripts/generate_artwork.py` regenerates the 30 PNGs deterministically from original drawing code plus the Rust logo source. It uses Pillow in the development environment only; Pillow is not imported by the app or by the build. The old cropped files (`robrun.png`, `rust.png`, `robrun-banner.png`, `rust-banner.png`) were removed. To change the artwork, replace the files in the matching `<game>/<kind>@<scale>.png` paths (same sizes) or edit the generator; no UI code change is needed. `tests/test_art_assets.py` checks the directory structure, exact 30-file set, image dimensions, removed legacy names and absence of runtime URLs. The artwork generator draws no Roblox logo; no Roblox asset or name is used.
 
 ## Security and privacy
 
@@ -182,7 +196,13 @@ Test-only options: `--mock-inventory` uses fake hardware data. `--mock-cleaner` 
 
 ## Verification status
 
-Version 1.7.0: **283 automated tests pass** (`Ran 283 tests in 48.904s ... OK` in the final build), `ruff check src tests scripts --select F,E9` passes. `scripts/verify_lifecycles.py` exited 0: a child process cleaned 14 fixture files, all 14 backup files matched the original SHA-256 hashes, a second child process restored all 14 files byte-identically, a damaged backup file was refused with intact files restored byte-identically and the backup kept, and the profile storage check confirmed temporary simulated profile expiry and persistent simulated profile reload across two processes. Visual QA: all redesigned screens were captured at 100% scaling from the actual Tk app in mock mode with fixture data (development driver; not the packaged exe) and compared with the supplied reference; see the screenshots in `docs/screenshots/`. The packaged 1.7.0 executable was copied outside the project folder: `--version` returned `Hardware Identity Sandbox 1.7.0`; `--help` exited 0; headless mock diagnostics exited 0; the GUI launched in mock mode and its actual home window (1160x740) was captured from outside the process, showing bundled artwork, new chrome and the `v1.7.0` footer. Build SHA-256: `aec2cf28f138b0985542db98cb5642f86ebb8867c7d36bba06d9fcc60afcbff1` (`HWIdentitySandbox.exe`, 15,621,724 bytes); archive SHA-256: `55d58126908eba5f16de15f8883a3a6496bc6e008e9a7e2e0a005a4f8ffa8624` (`HWIdentitySandbox-1.7.0-win64.zip`, 15,330,833 bytes). Real Hyper-V/vTPM execution and a real isolated identity environment are not implemented or verified; real non-fixture cleaning, packaged-exe interaction beyond the home screen, manual taskbar minimize/restore by hand, and non-100% DPI by eye are not verified here. GitHub publication was not possible because no remote or GitHub credentials exist in this workspace. See [docs/LIFECYCLE_VERIFICATION.md](docs/LIFECYCLE_VERIFICATION.md), [docs/TESTING.md](docs/TESTING.md) and [docs/QA_REPORT.md](docs/QA_REPORT.md).
+Version 1.8.0: **289 automated tests pass** (`Ran 289 tests in 78.589s ... OK`), `ruff check src tests scripts --select F,E9` passes, and `scripts/build.ps1` ran the suite and built the executable. `scripts/verify_lifecycles.py` exited 0 with unchanged results: a child process cleaned 14 fixture files, all 14 backup files matched the original SHA-256 hashes, a second child process restored all 14 files byte-identically, a damaged backup file was refused with intact files restored byte-identically and the backup kept, and the profile storage check confirmed temporary simulated profile expiry and persistent simulated profile reload across two processes.
+
+Visual QA for 1.8.0 used the actual Tk app in mock mode with fixture data (development PrintWindow driver; not the packaged executable): all primary and management screens were captured and inspected at 100% scaling (home, ROB RUN and Rust game functions, identity profile choice, persistent warning unchecked and checked, progress, Cleaner result, simulated identity result, profiles, backups after verification, settings). Home and both game-function screens were also inspected at 125% (1450x925) and 150% (1740x1020), and at the minimum window size (1040x680). See `docs/screenshots/`, `docs/screenshots/before/` and `docs/screenshots/qa/`.
+
+The packaged 1.8.0 executable and ZIP were copied outside the project folder and verified. The ZIP test passed and contains `HWIdentitySandbox.exe` plus `README.txt`. PyInstaller archive listing shows all 30 artwork entries (15 ROB RUN, 15 Rust). `--version` returned `Hardware Identity Sandbox 1.8.0`; `--help` exited 0; headless `--mock-inventory --diagnostics --report-out` exited 0. The GUI launched in mock mode from the extracted ZIP, and its 1160x740 home window was captured from outside the process with both bundled card artworks and the `v1.8.0` footer. Clicking the ROB RUN card in the packaged window loaded the bundled ROB RUN banner and game screen; clicking Identity Sandbox loaded the compact ROB RUN logo in the title. The Rust banner and compact logos are covered by unit tests and source-app captures; they were not clicked through in the packaged window. Build: `dist\HWIdentitySandbox.exe` 18,351,376 bytes (17.5 MB), SHA-256 `3fcf8f5ac6cd8e3c2ec5d994050a7b138f4c899014e0c3d57f51bf2a48dd0e6b`. Archive: `dist\HWIdentitySandbox-1.8.0-win64.zip` 18,058,556 bytes (17.2 MB), SHA-256 `ca0753866295e6414b86c96af37dde642ecc654d8e1afeed967e3faf87da9692`. `dist\SHA256SUMS.txt` lists both hashes.
+
+Limits: official Kefir and Facepunch artwork is not redistributed; original artwork is used and disclosed above. Tk canvas shapes are not anti-aliased, so rounded borders show slight pixel stepping at close inspection; geometry and highlights align to the rounded containers. 175% and 200% variants exist and pass static checks, but were not inspected visually. Real Hyper-V/vTPM execution, a real isolated identity environment, real non-fixture cleaning, manual taskbar minimize/restore by hand and packaged-exe interaction beyond home, ROB RUN game and identity screens are not verified here. GitHub publication was not possible because no remote or GitHub credentials exist in this workspace. See [docs/LIFECYCLE_VERIFICATION.md](docs/LIFECYCLE_VERIFICATION.md), [docs/TESTING.md](docs/TESTING.md) and [docs/QA_REPORT.md](docs/QA_REPORT.md).
 
 ## Documentation
 

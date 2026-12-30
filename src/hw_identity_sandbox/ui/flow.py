@@ -38,8 +38,6 @@ GAMES = (
         "name": "ROB RUN",
         "title": "ROB RUN",
         "subtitle": "ROB RUN",
-        "art": "robrun.png",
-        "banner": "robrun-banner.png",
         "categories": "ROB RUN player logs in LocalLow\\Kefir\\ROB RUN, Robrun cache files, temp files and crash dumps.",
     },
     {
@@ -48,14 +46,15 @@ GAMES = (
         "name": "Rust",
         "title": "RUST",
         "subtitle": "Rust",
-        "art": "rust.png",
-        "banner": "rust-banner.png",
         "categories": "Rust logs (output_log*.txt), downloaded temp media, Rust temp/cache files and Rust crash dumps.",
     },
 )
 
 _GAMES_BY_ID = {game["id"]: game for game in GAMES}
 _GROUP_NAMES = {GROUP_ROBRUN: "ROB RUN", GROUP_RUST: "Rust", "sandbox": "Sandbox"}
+_GROUP_GAME_IDS = {GROUP_ROBRUN: "robrun", GROUP_RUST: "rust"}
+_ART_SCALES = ((1.0, "1x"), (1.25, "1.25x"), (1.5, "1.5x"), (1.75, "1.75x"), (2.0, "2x"))
+_ART_KINDS = ("card", "banner", "logo")
 
 _ACK_TEXT = "I understand the risks and limitations associated with persistent identity profiles."
 
@@ -141,7 +140,7 @@ class FlowMixin:
         self._game_status: dict[str, dict] | None = None
         self._game_status_thread: threading.Thread | None = None
         self._game_status_result: dict[str, dict] | None = None
-        self._art_cache: dict[tuple[str, int], tk.PhotoImage] = {}
+        self._art_cache: dict[tuple[str, str, str], tk.PhotoImage] = {}
         self._flow_busy = False
         self._flow_queue: queue.Queue | None = None
         self._flow_cancel_event: threading.Event | None = None
@@ -183,24 +182,101 @@ class FlowMixin:
         self._flow_cancel_btn = None
         self._result_return_btn = None
 
-    def _art_image(self, name: str, divisor: int = 1) -> tk.PhotoImage | None:
-        key = (name, divisor)
+    @staticmethod
+    def _art_scale_tag(scale: float) -> str:
+        """Choose the nearest bundled artwork variant (ties prefer sharper)."""
+        return min(_ART_SCALES, key=lambda item: (abs(item[0] - scale), -item[0]))[1]
+
+    def _art_image(self, game_id: str, kind: str = "card", *, scale: float | None = None) -> tk.PhotoImage | None:
+        """Load a bundled local artwork variant sized for the current DPI scale."""
+        if kind not in _ART_KINDS or game_id not in _GAMES_BY_ID:
+            return None
+        tag = self._art_scale_tag(self._scale if scale is None else scale)
+        key = (game_id, kind, tag)
         cached = self._art_cache.get(key)
         if cached is not None:
             return cached
         base = Path(getattr(sys, "_MEIPASS", "")) / "hw_identity_sandbox" / "ui" / "assets"
-        candidates = [base / name, Path(__file__).resolve().parent / "assets" / name]
-        for path in candidates:
-            if path.is_file():
-                try:
-                    image = tk.PhotoImage(file=str(path))
-                    if divisor > 1:
-                        image = image.subsample(divisor, divisor)
+        local = Path(__file__).resolve().parent / "assets"
+        names = (f"{kind}@{tag}.png", f"{kind}@1x.png") if tag != "1x" else (f"{kind}@1x.png",)
+        for root in (base, local):
+            for name in names:
+                path = root / game_id / name
+                if path.is_file():
+                    try:
+                        image = tk.PhotoImage(file=str(path))
+                    except tk.TclError:
+                        return None
                     self._art_cache[key] = image
                     return image
-                except tk.TclError:
-                    return None
         return None
+
+    def _logo_widget(self, parent: tk.Misc, game_id: str, bg: str) -> tk.Frame:
+        """Return the game's compact wordmark in a fixed-size slot."""
+        from .app import S
+
+        holder = tk.Frame(parent, bg=bg, width=S(92), height=S(22), bd=0, highlightthickness=0)
+        holder.pack_propagate(False)
+        logo = self._art_image(game_id, "logo")
+        if logo is not None:
+            label = tk.Label(holder, image=logo, bg=bg, bd=0, highlightthickness=0)
+            label.image = logo  # type: ignore[attr-defined]
+            label.pack(side="left", expand=True)
+        else:
+            name = _GAMES_BY_ID.get(game_id, {}).get("name", game_id.upper())
+            self._lbl(holder, name, 9, "bold", fg=T.PURPLE_SOFT, bg=bg, anchor="w").pack(side="left", expand=True)
+        return holder
+
+    @staticmethod
+    def _pointer_inside(widget: tk.Misc) -> bool:
+        try:
+            x, y = widget.winfo_pointerxy()
+            return (
+                widget.winfo_rootx() <= x < widget.winfo_rootx() + widget.winfo_width()
+                and widget.winfo_rooty() <= y < widget.winfo_rooty() + widget.winfo_height()
+            )
+        except tk.TclError:
+            return False
+
+    def _bind_hover_region(self, root: tk.Misc, widgets, on_enter, on_leave, *, delay: int = 12) -> None:
+        """Stable hover for cards built from several child widgets.
+
+        Moving between children must not reset the border. A short pointer
+        containment check decides whether the pointer really left the card.
+        """
+        state = {"inside": False}
+
+        def enter(_event=None):
+            if not state["inside"]:
+                state["inside"] = True
+                on_enter()
+
+        def check():
+            try:
+                if not root.winfo_exists():
+                    return
+                if self._pointer_inside(root):
+                    return
+                if state["inside"]:
+                    state["inside"] = False
+                    on_leave()
+            except tk.TclError:
+                pass
+
+        def leave(_event=None):
+            try:
+                self.after(delay, check)
+            except tk.TclError:
+                pass
+
+        seen: set[str] = set()
+        for widget in widgets:
+            key = str(widget)
+            if key in seen:
+                continue
+            seen.add(key)
+            widget.bind("<Enter>", enter, add="+")
+            widget.bind("<Leave>", leave, add="+")
 
     # ------------------------------------------------------------------ small UI helpers
     def _lbl(self, parent, text="", size=9, weight="normal", fg=None, bg=None, **kw):
@@ -211,7 +287,7 @@ class FlowMixin:
         )
 
     def _flat_btn(self, parent, text, command, *, fg=None, bg=None, size=9, weight="normal", padx=8, pady=4, cursor="hand2"):
-        from .app import font
+        from .app import S, font
 
         return tk.Button(
             parent,
@@ -226,13 +302,13 @@ class FlowMixin:
             bd=0,
             highlightthickness=0,
             cursor=cursor,
-            padx=padx,
-            pady=pady,
+            padx=S(padx),
+            pady=S(pady),
             takefocus=1,
         )
 
     def _pill(self, parent, text, fg, bg, *, size=7):
-        from .app import font
+        from .app import S, font
 
         return tk.Label(
             parent,
@@ -240,8 +316,8 @@ class FlowMixin:
             font=font(size, "bold"),
             bg=bg,
             fg=fg,
-            padx=7,
-            pady=2,
+            padx=S(7),
+            pady=S(2),
         )
 
     def _back_btn(self, parent, command):
@@ -266,7 +342,7 @@ class FlowMixin:
         page = tk.Frame(self.content, bg=T.BG)
         self.pages["home"] = page
         self._home_container = tk.Frame(page, bg=T.BG)
-        self._home_container.pack(fill="both", expand=True, padx=S(26))
+        self._home_container.pack(fill="both", expand=True, padx=S(24))
         self._home_top = tk.Frame(self._home_container, bg=T.BG)
         self._home_top.pack(fill="x", pady=(S(18), 0))
         self._home_cards = tk.Frame(self._home_container, bg=T.BG)
@@ -321,7 +397,10 @@ class FlowMixin:
 
         selected = getattr(self, "_home_highlight", self._selected_game) == game["id"]
         border = T.PURPLE_BRIGHT if selected else T.BORDER
-        card = RoundedCard(parent, fill=T.CARD, border=border, outer_bg=T.BG, radius=10, padx=0, pady=0, min_height=S(94))
+        card = RoundedCard(
+            parent, fill=T.CARD, border=border, outer_bg=T.BG, radius=S(10), padx=S(12), pady=S(10),
+            min_height=S(94),
+        )
         card.pack(fill="x", pady=S(6))
 
         body = tk.Frame(card.body, bg=T.CARD, cursor="hand2")
@@ -329,17 +408,17 @@ class FlowMixin:
         body.grid_columnconfigure(1, weight=1)
         body.grid_rowconfigure(0, weight=1)
 
-        art = self._art_image(game["art"], 2)
+        art = self._art_image(game["id"], "card")
         if art is not None:
-            art_label = tk.Label(body, image=art, bg=T.CARD, cursor="hand2", bd=0)
+            art_label = tk.Label(body, image=art, bg=T.CARD, cursor="hand2", bd=0, highlightthickness=0)
             art_label.image = art  # type: ignore[attr-defined]
-            art_label.grid(row=0, column=0, sticky="w", padx=(S(8), S(16)), pady=S(7))
+            art_label.grid(row=0, column=0, sticky="w", padx=(0, S(16)), pady=0)
         else:
             art_label = tk.Label(
-                body, text="ROB RUN" if game["id"] == "robrun" else "RUST", font=("Segoe UI", 13, "bold"),
+                body, text=game["name"], font=("Segoe UI", 13, "bold"),
                 bg=T.CARD, fg=T.PURPLE_SOFT, width=24, height=2, cursor="hand2",
             )
-            art_label.grid(row=0, column=0, sticky="w", padx=(S(10), S(16)), pady=S(8))
+            art_label.grid(row=0, column=0, sticky="w", padx=(0, S(16)), pady=0)
 
         info = tk.Frame(body, bg=T.CARD, cursor="hand2")
         info.grid(row=0, column=1, sticky="w")
@@ -388,10 +467,7 @@ class FlowMixin:
         interactive = [card.canvas, body, art_label, info, title, status_row, dot, badge]
         for widget in interactive:
             widget.bind("<Button-1>", open_card)
-            widget.bind("<Enter>", lambda _e: hover(True))
-            widget.bind("<Leave>", lambda _e: hover(False))
-        # Child frames receive the pointer, so route hover off only when
-        # leaving the whole card body.
+        self._bind_hover_region(card, interactive + [arrow_btn], lambda: hover(True), lambda: hover(False))
 
         self.game_cards[game["id"]] = {
             "frame": card,
@@ -488,16 +564,30 @@ class FlowMixin:
             child.destroy()
         self._flow_cleaner_card_btn = None
         self._flow_identity_card_btn = None
+        self._banner_canvas = None
 
         self._back_btn(self._game_header, lambda: self._show_page("home")).pack(side="left", padx=(0, S(4)))
         icon_widget(self._game_header, "slashes", S(16), T.PURPLE_BRIGHT, T.BG, pad=0).pack(side="left", padx=(0, S(8)))
         self._lbl(self._game_header, game["title"], 12, "bold", bg=T.BG, anchor="w").pack(side="left")
 
-        banner = self._art_image(game["banner"], 1) or self._art_image(game["art"], 1)
+        banner = self._art_image(game["id"], "banner")
         if banner is not None:
-            banner_label = tk.Label(self._game_body, image=banner, bg=T.BG, bd=0, highlightthickness=1, highlightbackground=T.BORDER)
-            banner_label.image = banner  # type: ignore[attr-defined]
-            banner_label.pack(fill="x", pady=(0, S(10)))
+            # At the minimum window width the outer scenery clips evenly while
+            # the wordmark stays centered and fully visible.
+            banner_frame = tk.Frame(self._game_body, bg=T.BG, highlightthickness=1, highlightbackground=T.BORDER, bd=0)
+            banner_frame.pack(fill="x", pady=(0, S(10)))
+            banner_canvas = tk.Canvas(
+                banner_frame, height=banner.height(), bg=T.SUBTLE_BG, highlightthickness=0, bd=0,
+            )
+            banner_canvas.pack(fill="x")
+            self._banner_canvas = banner_canvas
+            banner_item = banner_canvas.create_image(0, 0, anchor="nw", image=banner)
+            banner_canvas.image = banner  # type: ignore[attr-defined]
+
+            def center_banner(event, canvas=banner_canvas, item=banner_item, image=banner):
+                canvas.coords(item, (event.width - image.width()) // 2, (event.height - image.height()) // 2)
+
+            banner_canvas.bind("<Configure>", center_banner)
         else:
             ph = tk.Frame(self._game_body, bg=T.SUBTLE_BG, height=S(150), highlightthickness=1, highlightbackground=T.BORDER)
             ph.pack(fill="x", pady=(0, S(10)))
@@ -523,7 +613,10 @@ class FlowMixin:
 
         # ---- Cleaner card
         cleaner_border = T.PURPLE if not checking and installed else T.BORDER
-        cleaner_card = RoundedCard(cards_row, fill=T.CARD, border=cleaner_border, outer_bg=T.BG, radius=11, padx=14, pady=12, min_height=S(196))
+        cleaner_card = RoundedCard(
+            cards_row, fill=T.CARD, border=cleaner_border, outer_bg=T.BG, radius=S(10), padx=S(14), pady=S(12),
+            min_height=S(196),
+        )
         cleaner_card.grid(row=0, column=0, sticky="nsew", padx=(0, S(6)))
         c_body = cleaner_card.body
         c_icon_canvas = tk.Canvas(c_body, width=S(58), height=S(58), bg=T.CARD, highlightthickness=0, bd=0)
@@ -545,18 +638,25 @@ class FlowMixin:
             font=("Segoe UI", 16), bg=T.CARD, fg=T.MUTED, activebackground=T.CARD, activeforeground=T.PURPLE_BRIGHT,
             relief="flat", bd=0, highlightthickness=0, cursor="hand2", padx=S(6), pady=0,
         )
-        arrow_c.place(relx=0.975, rely=0.52, anchor="e")
+        arrow_c.place(relx=0.975, rely=0.5, anchor="e")
         self._flow_cleaner_card_btn = arrow_c
         cleaner_card.canvas.configure(cursor="hand2")
         c_body.configure(cursor="hand2")
-        for widget in [c_body, c_icon_canvas] + [w for w in c_body.winfo_children() if w is not arrow_c]:
+        cleaner_widgets = [cleaner_card.canvas, c_body, c_icon_canvas] + [w for w in c_body.winfo_children() if w is not arrow_c]
+        for widget in cleaner_widgets:
             widget.bind("<Button-1>", lambda _e, gid=game["id"]: self._run_cleaner_flow(gid))
             widget.configure(cursor="hand2")
-            widget.bind("<Enter>", lambda _e: cleaner_card.set_border(T.PURPLE_BRIGHT))
-            widget.bind("<Leave>", lambda _e: cleaner_card.set_border(cleaner_border))
+        self._bind_hover_region(
+            cleaner_card, cleaner_widgets + [arrow_c],
+            lambda: (cleaner_card.set_border(T.PURPLE_BRIGHT), arrow_c.configure(fg=T.PURPLE_BRIGHT)),
+            lambda: (cleaner_card.set_border(cleaner_border), arrow_c.configure(fg=T.MUTED)),
+        )
 
         # ---- Identity card
-        identity_card = RoundedCard(cards_row, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=11, padx=14, pady=12, min_height=S(196))
+        identity_card = RoundedCard(
+            cards_row, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=S(10), padx=S(14), pady=S(12),
+            min_height=S(196),
+        )
         identity_card.grid(row=0, column=1, sticky="nsew", padx=(S(6), 0))
         i_body = identity_card.body
         i_icon_canvas = tk.Canvas(i_body, width=S(58), height=S(58), bg=T.CARD, highlightthickness=0, bd=0)
@@ -578,17 +678,23 @@ class FlowMixin:
             font=("Segoe UI", 16), bg=T.CARD, fg=T.MUTED, activebackground=T.CARD, activeforeground=T.PURPLE_BRIGHT,
             relief="flat", bd=0, highlightthickness=0, cursor="hand2", padx=S(6), pady=0,
         )
-        arrow_i.place(relx=0.975, rely=0.52, anchor="e")
+        arrow_i.place(relx=0.975, rely=0.5, anchor="e")
         self._flow_identity_card_btn = arrow_i
         i_body.configure(cursor="hand2")
-        for widget in [i_body, i_icon_canvas] + [w for w in i_body.winfo_children() if w is not arrow_i]:
+        identity_widgets = [identity_card.canvas, i_body, i_icon_canvas] + [w for w in i_body.winfo_children() if w is not arrow_i]
+        for widget in identity_widgets:
             widget.bind("<Button-1>", lambda _e: self._open_identity_screen())
             widget.configure(cursor="hand2")
-            widget.bind("<Enter>", lambda _e: identity_card.set_border(T.PURPLE_BRIGHT))
-            widget.bind("<Leave>", lambda _e: identity_card.set_border(T.BORDER))
+        self._bind_hover_region(
+            identity_card, identity_widgets + [arrow_i],
+            lambda: (identity_card.set_border(T.PURPLE_BRIGHT), arrow_i.configure(fg=T.PURPLE_BRIGHT)),
+            lambda: (identity_card.set_border(T.BORDER), arrow_i.configure(fg=T.MUTED)),
+        )
 
         # ---- info strip
-        info_card = RoundedCard(self._game_body, fill=T.SUBTLE_BG, border=T.BORDER, outer_bg=T.BG, radius=10, padx=14, pady=10)
+        info_card = RoundedCard(
+            self._game_body, fill=T.SUBTLE_BG, border=T.BORDER, outer_bg=T.BG, radius=S(10), padx=S(14), pady=S(10),
+        )
         info_card.pack(fill="x")
         strip = info_card.body
         strip.grid_columnconfigure(1, weight=1)
@@ -644,14 +750,17 @@ class FlowMixin:
         self._identity_persistent_btn = None
 
         self._back_btn(self._identity_header, lambda: self._show_page("game")).pack(side="left", padx=(0, S(4)))
-        icon_widget(self._identity_header, "slashes", S(16), T.PURPLE_BRIGHT, T.BG).pack(side="left", padx=(0, S(8)))
-        self._lbl(self._identity_header, f"{game['title']} — Identity Sandbox", 12, "bold", bg=T.BG).pack(side="left")
+        self._logo_widget(self._identity_header, game["id"], T.BG).pack(side="left", padx=(0, S(8)))
+        self._lbl(self._identity_header, "Identity Sandbox", 12, "bold", bg=T.BG).pack(side="left")
 
         wrap = tk.Frame(self._identity_body, bg=T.BG)
         wrap.pack(fill="x", padx=S(8), pady=(S(50), 0))
 
         def choice_card(icon_name, title, badge, desc, note, on_click, border, is_temp):
-            card = RoundedCard(wrap, fill=T.CARD, border=border, outer_bg=T.BG, radius=11, padx=16, pady=16, min_height=S(130))
+            card = RoundedCard(
+                wrap, fill=T.CARD, border=border, outer_bg=T.BG, radius=S(10), padx=S(16), pady=S(16),
+                min_height=S(130),
+            )
             card.pack(fill="x", pady=S(7))
             inner = tk.Frame(card.body, bg=T.CARD, cursor="hand2")
             inner.pack(fill="both", expand=True)
@@ -682,17 +791,22 @@ class FlowMixin:
                 highlightthickness=0, cursor="hand2", padx=S(8), pady=0,
             )
             arrow.grid(row=0, column=2, rowspan=2, sticky="e")
-            widgets = [inner, holder, ic, text_col, top]
-            for w in widgets + list(text_col.winfo_children()) + list(top.winfo_children()):
+            widgets = [card.canvas, inner, holder, ic, text_col, top] + list(text_col.winfo_children()) + list(top.winfo_children())
+            clickable = []
+            for w in widgets:
                 if w is arrow:
                     continue
                 try:
                     w.bind("<Button-1>", lambda _e, cb=on_click: cb())
                     w.configure(cursor="hand2")
-                    w.bind("<Enter>", lambda _e, c=card: c.set_border(T.PURPLE_BRIGHT))
-                    w.bind("<Leave>", lambda _e, c=card, b=border: c.set_border(b))
+                    clickable.append(w)
                 except tk.TclError:
                     pass
+            self._bind_hover_region(
+                card, clickable + [arrow],
+                lambda c=card, a=arrow: (c.set_border(T.PURPLE_BRIGHT), a.configure(fg=T.PURPLE_BRIGHT)),
+                lambda c=card, b=border, a=arrow: (c.set_border(b), a.configure(fg=T.TEXT)),
+            )
             return arrow
 
         self._identity_temp_btn = choice_card(
@@ -716,7 +830,9 @@ class FlowMixin:
             False,
         )
 
-        info_card = RoundedCard(wrap, fill=T.SUBTLE_BG, border=T.BORDER, outer_bg=T.BG, radius=10, padx=14, pady=10)
+        info_card = RoundedCard(
+            wrap, fill=T.SUBTLE_BG, border=T.BORDER, outer_bg=T.BG, radius=S(10), padx=S(14), pady=S(10),
+        )
         info_card.pack(fill="x", pady=(S(12), 0))
         strip = info_card.body
         strip.grid_columnconfigure(1, weight=1)
@@ -783,10 +899,11 @@ class FlowMixin:
             inner, _WARNING_INTRO, 9, fg=T.MUTED, bg=T.CARD, anchor="w", justify="left", wraplength=S(572)
         ).pack(fill="x", pady=(S(4), S(8)))
 
-        risk_card = tk.Frame(inner, bg=T.SUBTLE_BG, highlightthickness=1, highlightbackground=T.BORDER)
+        risk_card = RoundedCard(
+            inner, fill=T.SUBTLE_BG, border=T.BORDER, outer_bg=T.CARD, radius=S(10), padx=S(12), pady=S(8),
+        )
         risk_card.pack(fill="both", expand=True)
-        risk_inner = tk.Frame(risk_card, bg=T.SUBTLE_BG)
-        risk_inner.pack(fill="both", expand=True, padx=S(12), pady=S(8))
+        risk_inner = risk_card.body
         self._lbl(risk_inner, "Risks & Considerations", 9, "bold", fg=T.TEXT, bg=T.SUBTLE_BG, anchor="w").pack(fill="x", pady=(0, S(4)))
         for icon_name, label, body_text in _RISKS:
             row = tk.Frame(risk_inner, bg=T.SUBTLE_BG)
@@ -1071,10 +1188,9 @@ class FlowMixin:
 
         page = tk.Frame(self.content, bg=T.BG)
         self.pages["progress"] = page
-        header = tk.Frame(page, bg=T.BG)
-        header.pack(fill="x", padx=S(24), pady=(S(10), S(2)))
-        icon_widget(header, "slashes", S(16), T.PURPLE_BRIGHT, T.BG).pack(side="left", padx=(0, S(8)))
-        self._lbl(header, "", 12, "bold", bg=T.BG, textvariable=self._flow_progress_header_var).pack(side="left")
+        self._flow_progress_header = tk.Frame(page, bg=T.BG)
+        self._flow_progress_header.pack(fill="x", padx=S(24), pady=(S(10), S(2)))
+        self._render_progress_header()
 
         body = tk.Frame(page, bg=T.BG)
         body.pack(fill="both", expand=True, padx=S(24), pady=(0, S(8)))
@@ -1106,7 +1222,9 @@ class FlowMixin:
         self._flow_progress_bar.pack(side="left", fill="x", expand=True)
         self._lbl(bar_row, "", 9, "bold", bg=T.BG, fg=T.PURPLE_SOFT, width=5, anchor="e", textvariable=self._flow_percent_var).pack(side="left", padx=(S(10), 0))
 
-        stage_card = RoundedCard(center, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=10, padx=16, pady=10)
+        stage_card = RoundedCard(
+            center, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=S(10), padx=S(16), pady=S(10),
+        )
         stage_card.pack(fill="x", padx=S(34))
         self._flow_stages_frame = stage_card.body
         self._flow_progress_detail_var.set("")
@@ -1126,6 +1244,21 @@ class FlowMixin:
         self._flow_cancel_btn = self._button(actions, "Cancel safely", self._on_flow_cancel, "secondary")
         self._flow_cancel_btn.pack(side="right")
         self._enable_button(self._flow_cancel_btn, False, "secondary")
+
+    def _render_progress_header(self) -> None:
+        from .app import S
+
+        header = getattr(self, "_flow_progress_header", None)
+        if header is None:
+            return
+        for child in header.winfo_children():
+            child.destroy()
+        game_id = getattr(self, "_flow_game_id", None) or self._selected_game
+        if game_id in _GAMES_BY_ID:
+            self._logo_widget(header, game_id, T.BG).pack(side="left", padx=(0, S(8)))
+        else:
+            icon_widget(header, "slashes", S(16), T.PURPLE_BRIGHT, T.BG).pack(side="left", padx=(0, S(8)))
+        self._lbl(header, "", 12, "bold", bg=T.BG, textvariable=self._flow_progress_header_var).pack(side="left")
 
     def _draw_progress_icon(self, name: str | None) -> None:
         canvas = getattr(self, "_flow_ring_canvas", None)
@@ -1196,7 +1329,6 @@ class FlowMixin:
         icon: str = "broom",
         stages: list[str] | None = None,
     ) -> None:
-        game = _GAMES_BY_ID.get(game_id, GAMES[0])
         self._flow_busy = True
         self._flow_cancellable = cancellable
         self._flow_done_callback = done_callback
@@ -1215,7 +1347,8 @@ class FlowMixin:
         self._flow_stage_history = []
         self._flow_progress_warnings = []
         self._flow_progress_warning_var.set("")
-        self._flow_progress_header_var.set(f"{game['title']} — {header_title or operation}")
+        self._flow_progress_header_var.set(header_title or operation)
+        self._render_progress_header()
         self._flow_progress_title_var.set(progress_title or "Working...")
         self._flow_progress_stage_var.set(first_stage or "Starting...")
         self._flow_progress_detail_var.set(
@@ -1610,8 +1743,8 @@ class FlowMixin:
             child.destroy()
         for child in self._result_body.winfo_children():
             child.destroy()
-        game = _GAMES_BY_ID.get(str(data.get("game_id", "")), {"title": str(data.get("game_name", "")).upper()})
-        icon_widget(self._result_header, "slashes", S(16), T.PURPLE_BRIGHT, T.BG).pack(side="left", padx=(0, S(8)))
+        game_id = str(data.get("game_id", ""))
+        game = _GAMES_BY_ID.get(game_id, {"title": str(data.get("game_name", "")).upper()})
         short_op = str(data.get("operation", "Result"))
         if short_op.startswith("Identity Sandbox — "):
             if "Persistent" in short_op:
@@ -1622,7 +1755,13 @@ class FlowMixin:
                 short_op = "Restore profile backup"
             else:
                 short_op = short_op.replace("Identity Sandbox — ", "Identity — ")
-        self._lbl(self._result_header, f"{game['title']} — {short_op}", 12, "bold", bg=T.BG, anchor="w").pack(side="left")
+        if game_id in _GAMES_BY_ID:
+            self._logo_widget(self._result_header, game_id, T.BG).pack(side="left", padx=(0, S(8)))
+            header_text = short_op
+        else:
+            icon_widget(self._result_header, "slashes", S(16), T.PURPLE_BRIGHT, T.BG).pack(side="left", padx=(0, S(8)))
+            header_text = f"{game['title']} — {short_op}"
+        self._lbl(self._result_header, header_text, 12, "bold", bg=T.BG, anchor="w").pack(side="left")
 
         status = str(data.get("status", "Completed"))
         succeeded = status == "Completed" or status == "Nothing to clean"
@@ -1692,10 +1831,9 @@ class FlowMixin:
             inner, subtitle, 9, fg=T.MUTED, bg=T.BG, anchor="center", justify="center", wraplength=S(720)
         ).pack(pady=(S(3), S(8)))
 
-        table = tk.Frame(inner, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER)
+        table = RoundedCard(inner, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=S(10), padx=S(14), pady=S(7))
         table.pack(fill="x", padx=S(26))
-        table_inner = tk.Frame(table, bg=T.CARD)
-        table_inner.pack(fill="x", padx=S(14), pady=S(7))
+        table_inner = table.body
         fields = list(data.get("fields", []) or [])
         if not fields:
             fields = [("Status", status)]
@@ -1722,7 +1860,7 @@ class FlowMixin:
 
         # Make errors and skipped items visible without opening details.
         if errors or skipped:
-            note = tk.Frame(inner, bg=T.SUBTLE_BG, highlightthickness=1, highlightbackground=T.BORDER)
+            note = RoundedCard(inner, fill=T.SUBTLE_BG, border=T.BORDER, outer_bg=T.BG, radius=S(10), padx=S(10), pady=S(6))
             note.pack(fill="x", padx=S(26), pady=(S(6), 0))
             lines = []
             if errors:
@@ -1730,9 +1868,9 @@ class FlowMixin:
             if skipped:
                 lines.append(f"Skipped ({len(skipped)}): " + " | ".join(str(item) for item in skipped[:2]))
             self._lbl(
-                note, "\n".join(lines), 8, fg=T.AMBER_BRIGHT if not errors else T.RED_BRIGHT, bg=T.SUBTLE_BG,
-                anchor="w", justify="left", wraplength=S(760),
-            ).pack(fill="x", padx=S(10), pady=S(6))
+                note.body, "\n".join(lines), 8, fg=T.AMBER_BRIGHT if not errors else T.RED_BRIGHT, bg=T.SUBTLE_BG,
+                anchor="w", justify="left", wraplength=S(740),
+            ).pack(fill="x")
 
         buttons = tk.Frame(inner, bg=T.BG)
         buttons.pack(fill="x", padx=S(26), pady=(S(10), 0))
@@ -1850,7 +1988,7 @@ class FlowMixin:
         setattr(self, f"_{page_key}_scrollbar", scroll)
         return inner
 
-    def _manage_header(self, page: tk.Frame, title: str, subtitle: str, actions: tk.Frame | None = None) -> None:
+    def _manage_header(self, page: tk.Frame, title: str, subtitle: str) -> tk.Frame:
         from .app import S
 
         head = tk.Frame(page, bg=T.BG)
@@ -1858,9 +1996,13 @@ class FlowMixin:
         text_col = tk.Frame(head, bg=T.BG)
         text_col.pack(side="left", fill="x", expand=True)
         self._lbl(text_col, title, 15, "bold", bg=T.BG, anchor="w").pack(anchor="w")
-        self._lbl(text_col, subtitle, 9, fg=T.MUTED, bg=T.BG, anchor="w", justify="left", wraplength=S(700)).pack(anchor="w", pady=(S(2), 0))
-        if actions is not None:
-            actions.pack(side="right", anchor="n")
+        subtitle_label = self._lbl(
+            text_col, subtitle, 9, fg=T.MUTED, bg=T.BG, anchor="w", justify="left", wraplength=S(700),
+        )
+        subtitle_label.pack(anchor="w", pady=(S(2), 0))
+        actions = tk.Frame(head, bg=T.BG)
+        actions.pack(side="right", anchor="n", padx=(S(12), 0))
+        return actions
 
     def _build_profiles_page(self) -> None:
         page = tk.Frame(self.content, bg=T.BG)
@@ -1894,15 +2036,17 @@ class FlowMixin:
         # Session banner when a simulated profile is active.
         if env_active and active is not None:
             kind = "Temporary" if active.lifetime is Lifetime.TEMPORARY else "Persistent"
-            banner = RoundedCard(body, fill=T.SUBTLE_BG, border=T.BORDER, outer_bg=T.BG, radius=10, padx=14, pady=8)
+            banner = RoundedCard(
+                body, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=S(10), padx=S(12), pady=S(8),
+            )
             banner.pack(fill="x", pady=(S(2), S(6)))
-            row = tk.Frame(banner.body, bg=T.SUBTLE_BG)
+            row = tk.Frame(banner.body, bg=T.CARD)
             row.pack(fill="x")
-            left = tk.Frame(row, bg=T.SUBTLE_BG)
+            left = tk.Frame(row, bg=T.CARD)
             left.pack(side="left", fill="x", expand=True)
-            self._lbl(left, f"Session active — {kind} simulated profile '{active.name}'", 9, "bold", bg=T.SUBTLE_BG, anchor="w").pack(anchor="w")
+            self._lbl(left, f"Session active — {kind} simulated profile '{active.name}'", 9, "bold", bg=T.CARD, anchor="w").pack(anchor="w")
             self._lbl(
-                left, "Simulation active in this app only. Games and Windows do not see these values.", 8, fg=T.MUTED, bg=T.SUBTLE_BG, anchor="w"
+                left, "Simulation active in this app only. Games and Windows do not see these values.", 8, fg=T.MUTED, bg=T.CARD, anchor="w"
             ).pack(anchor="w", pady=(S(2), 0))
             end_btn = self._button(row, "End session", self._on_flow_close_environment, "secondary")
             end_btn.configure(font=("Segoe UI", 8, "bold"), padx=S(10), pady=S(4))
@@ -1917,7 +2061,9 @@ class FlowMixin:
             self._profile_row(body, profile, active=is_active, persistent=True, backups=profile_backups)
 
         if not saved and not (env_active and active is not None and active.lifetime is Lifetime.TEMPORARY):
-            empty = RoundedCard(body, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=10, padx=16, pady=16)
+            empty = RoundedCard(
+                body, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=S(10), padx=S(16), pady=S(16),
+            )
             empty.pack(fill="x", pady=S(6))
             ic = tk.Canvas(empty.body, width=S(40), height=S(40), bg=T.CARD, highlightthickness=0, bd=0)
             draw_icon(ic, "layers", S(20), S(20), S(30), T.PURPLE_BRIGHT)
@@ -1938,7 +2084,9 @@ class FlowMixin:
     def _profile_row(self, parent: tk.Frame, profile, *, active: bool, persistent: bool, backups: list) -> None:
         from .app import S
 
-        card = RoundedCard(parent, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=10, padx=12, pady=9)
+        card = RoundedCard(
+            parent, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=S(10), padx=S(12), pady=S(9),
+        )
         card.pack(fill="x", pady=S(4))
         row = tk.Frame(card.body, bg=T.CARD)
         row.pack(fill="x")
@@ -1960,35 +2108,46 @@ class FlowMixin:
         badge_fg = T.GREEN_BRIGHT if active else T.MUTED
         badge_bg = T.GREEN_BG if active else T.SUBTLE_BG
         badge = self._pill(row, "Active" if active else "Inactive", badge_fg, badge_bg, size=7)
+        badge.configure(width=8)
         badge.grid(row=0, column=2, rowspan=2, padx=(S(10), S(10)), sticky="e")
 
         actions = tk.Frame(row, bg=T.CARD)
         actions.grid(row=0, column=3, rowspan=2, sticky="e")
         buttons: dict[str, tk.Button] = {}
         if persistent:
-            open_btn = self._action_btn(actions, "Active" if active else "Open", lambda pid=profile.profile_id: self._activate_saved_profile(pid))
-            self._enable_button(open_btn, not active and not self._flow_busy, "secondary")
-            open_btn.configure(padx=S(7), pady=S(4))
-            open_btn.pack(side="left", padx=(0, S(4)))
-            buttons["open"] = open_btn
             latest_backup = next((item for item in backups if item.profile_id == profile.profile_id), None)
-            restore_btn = self._action_btn(
-                actions, "Restore",
-                lambda bid=(latest_backup.backup_id if latest_backup else None): self._restore_profile_backup(bid),
+            specs = (
+                (
+                    "open",
+                    "Active" if active else "Open",
+                    lambda pid=profile.profile_id: self._activate_saved_profile(pid),
+                    not active and not self._flow_busy,
+                ),
+                (
+                    "restore",
+                    "Restore",
+                    lambda bid=(latest_backup.backup_id if latest_backup else None): self._restore_profile_backup(bid),
+                    latest_backup is not None and not self._flow_busy,
+                ),
+                (
+                    "remove",
+                    "Remove",
+                    lambda pid=profile.profile_id, name=profile.name: self._remove_saved_profile(pid, name),
+                    not self._flow_busy,
+                ),
             )
-            self._enable_button(restore_btn, latest_backup is not None and not self._flow_busy, "secondary")
-            restore_btn.configure(padx=S(7), pady=S(4))
-            restore_btn.pack(side="left", padx=(0, S(4)))
-            buttons["restore"] = restore_btn
-            remove_btn = self._action_btn(actions, "Remove", lambda pid=profile.profile_id, name=profile.name: self._remove_saved_profile(pid, name))
-            self._enable_button(remove_btn, not self._flow_busy, "secondary")
-            remove_btn.configure(padx=S(7), pady=S(4))
-            remove_btn.pack(side="left")
-            buttons["remove"] = remove_btn
+            for index, (key, text, command, enabled) in enumerate(specs):
+                holder, btn = self._action_slot(actions, text, command)
+                self._enable_button(btn, enabled, "secondary")
+                holder.pack(side="left", padx=(0, S(4)) if index < len(specs) - 1 else 0)
+                buttons[key] = btn
+            actions.configure(width=S(212), height=max(h.winfo_reqheight() for h in actions.winfo_children()))
+            actions.pack_propagate(False)
         else:
-            end_btn = self._action_btn(actions, "End session", self._on_flow_close_environment)
-            end_btn.configure(padx=S(7), pady=S(4))
-            end_btn.pack(side="left")
+            holder, end_btn = self._action_slot(actions, "End session", self._on_flow_close_environment, width=96)
+            holder.pack(side="right")
+            actions.configure(width=S(212), height=holder.winfo_reqheight())
+            actions.pack_propagate(False)
             buttons["end"] = end_btn
         self._profile_rows.append({"profile_id": profile.profile_id, "card": card, "buttons": buttons, "badge": badge, "active": active})
 
@@ -2009,11 +2168,24 @@ class FlowMixin:
             bd=0,
             highlightthickness=1,
             highlightbackground=T.BORDER,
+            highlightcolor=T.PURPLE_BRIGHT,
             cursor="hand2",
             padx=S(8),
             pady=S(4),
             takefocus=1,
         )
+
+    def _action_slot(self, parent, text: str, command, *, width: int = 68) -> tuple[tk.Frame, tk.Button]:
+        """Action button in a fixed-size slot so controls align across rows."""
+        from .app import S
+
+        holder = tk.Frame(parent, bg=T.CARD, width=S(width))
+        btn = self._action_btn(holder, text, command)
+        btn.configure(padx=0, pady=S(4))
+        holder.configure(height=max(S(26), btn.winfo_reqheight()))
+        holder.pack_propagate(False)
+        btn.pack(fill="both", expand=True)
+        return holder, btn
 
     def _activate_saved_profile(self, profile_id: str) -> None:
         if self._flow_busy or getattr(self, "_cleaner_busy", False):
@@ -2134,12 +2306,10 @@ class FlowMixin:
 
         page = tk.Frame(self.content, bg=T.BG)
         self.pages["backups"] = page
-        actions = tk.Frame(page, bg=T.BG)
-        self._manage_header(
+        actions = self._manage_header(
             page,
             "Backups",
             "View, verify and restore backups created by Cleaner and profile safety copies.",
-            actions,
         )
         verify_btn = self._button(actions, "Verify integrity", self._verify_all_backups, "secondary")
         verify_btn.configure(font=("Segoe UI", 8, "bold"), padx=S(10), pady=S(5))
@@ -2156,10 +2326,12 @@ class FlowMixin:
         for record in getattr(self, "_cleaner_backups", []) or []:
             groups = list(getattr(record, "groups", ()) or ())
             game_label = " / ".join(_GROUP_NAMES.get(group, GROUP_LABELS.get(group, str(group))) for group in groups) or "Cleaner"
+            mapped_games = {_GROUP_GAME_IDS[group] for group in groups if group in _GROUP_GAME_IDS}
             size = int(getattr(record, "stored_bytes", 0) or getattr(record, "size_bytes", 0) or 0)
             items.append({
                 "kind": "cleaner",
                 "id": record.backup_id,
+                "game_id": next(iter(mapped_games)) if len(mapped_games) == 1 else None,
                 "title": f"{game_label} — Before Cleaner",
                 "meta": f"{_local_time(record.created_at)} · {format_bytes(size)} · {record.file_count} file(s)",
                 "size": format_bytes(size),
@@ -2178,6 +2350,7 @@ class FlowMixin:
             items.append({
                 "kind": "profile",
                 "id": record.backup_id,
+                "game_id": None,
                 "title": f"{record.profile_name} — Profile backup",
                 "meta": f"{_local_time(record.created_at)} · {format_bytes(record.size_bytes)} · Before {record.reason}",
                 "size": format_bytes(record.size_bytes),
@@ -2211,7 +2384,9 @@ class FlowMixin:
                 "Cleaner backups include SHA-256 checksums. Profile backups protect simulated profiles only. No demonstration data is shown."
             )
         if not items:
-            empty = RoundedCard(body, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=10, padx=16, pady=16)
+            empty = RoundedCard(
+                body, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=S(10), padx=S(16), pady=S(16),
+            )
             empty.pack(fill="x", pady=S(6))
             ic = tk.Canvas(empty.body, width=S(40), height=S(40), bg=T.CARD, highlightthickness=0, bd=0)
             draw_icon(ic, "database", S(20), S(20), S(30), T.PURPLE_BRIGHT)
@@ -2223,14 +2398,25 @@ class FlowMixin:
                 9, fg=T.MUTED, bg=T.CARD, anchor="center", justify="center", wraplength=S(560),
             ).pack(pady=(S(4), 0))
         for index, item in enumerate(items):
-            row_card = RoundedCard(body, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=10, padx=12, pady=9)
+            row_card = RoundedCard(
+                body, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=S(10), padx=S(12), pady=S(9),
+            )
             row_card.pack(fill="x", pady=S(4))
             row = tk.Frame(row_card.body, bg=T.CARD)
             row.pack(fill="x")
             row.grid_columnconfigure(1, weight=1)
-            ic = tk.Canvas(row, width=S(26), height=S(26), bg=T.CARD, highlightthickness=0, bd=0)
-            draw_icon(ic, "slashes", S(13), S(13), S(18), T.PURPLE_BRIGHT)
-            ic.grid(row=0, column=0, rowspan=2, padx=(0, S(10)), sticky="w")
+            icon_col = tk.Frame(row, bg=T.CARD, width=S(96), height=S(26))
+            icon_col.grid(row=0, column=0, rowspan=2, padx=(0, S(8)), sticky="w")
+            icon_col.pack_propagate(False)
+            logo = self._art_image(item["game_id"], "logo") if item.get("game_id") else None
+            if logo is not None:
+                logo_label = tk.Label(icon_col, image=logo, bg=T.CARD, bd=0, highlightthickness=0)
+                logo_label.image = logo  # type: ignore[attr-defined]
+                logo_label.pack(side="left", expand=True)
+            else:
+                ic = tk.Canvas(icon_col, width=S(26), height=S(26), bg=T.CARD, highlightthickness=0, bd=0)
+                draw_icon(ic, "layers", S(13), S(13), S(18), T.PURPLE_BRIGHT)
+                ic.pack(side="left")
             self._lbl(row, item["title"], 10, "bold", bg=T.CARD, anchor="w").grid(row=0, column=1, sticky="w")
             self._lbl(row, item["meta"], 8, fg=T.MUTED, bg=T.CARD, anchor="w").grid(row=1, column=1, sticky="w", pady=(S(2), 0))
             op_pill = self._pill(
@@ -2240,12 +2426,17 @@ class FlowMixin:
             op_pill.grid(row=0, column=2, rowspan=2, padx=(S(8), S(10)), sticky="e")
             actions = tk.Frame(row, bg=T.CARD)
             actions.grid(row=0, column=3, rowspan=2, sticky="e")
-            restore_btn = self._action_btn(actions, "Restore", lambda kind=item["kind"], bid=item["id"]: self._restore_backup(kind, bid))
-            restore_btn.configure(padx=S(7), pady=S(4))
-            restore_btn.pack(side="left", padx=(0, S(4)))
-            delete_btn = self._action_btn(actions, "Delete", lambda kind=item["kind"], bid=item["id"], title=item["title"]: self._delete_backup(kind, bid, title))
-            delete_btn.configure(padx=S(7), pady=S(4))
-            delete_btn.pack(side="left")
+            restore_holder, restore_btn = self._action_slot(
+                actions, "Restore", lambda kind=item["kind"], bid=item["id"]: self._restore_backup(kind, bid),
+            )
+            restore_holder.pack(side="left", padx=(0, S(4)))
+            delete_holder, delete_btn = self._action_slot(
+                actions, "Delete",
+                lambda kind=item["kind"], bid=item["id"], title=item["title"]: self._delete_backup(kind, bid, title),
+            )
+            delete_holder.pack(side="left")
+            actions.configure(width=S(140), height=max(h.winfo_reqheight() for h in actions.winfo_children()))
+            actions.pack_propagate(False)
             self._backup_rows[index]["buttons"] = {"restore": restore_btn, "delete": delete_btn}  # type: ignore[index]
         if getattr(self, "_update_footer", None) is not None:
             self._update_footer()
@@ -2454,7 +2645,9 @@ class FlowMixin:
         body = self._settings_body
 
         # Session card with env controls used by legacy callbacks.
-        session_card = RoundedCard(body, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=10, padx=14, pady=10)
+        session_card = RoundedCard(
+            body, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=S(10), padx=S(14), pady=S(10),
+        )
         session_card.pack(fill="x", pady=S(5))
         self._lbl(session_card.body, "App session", 10, "bold", bg=T.CARD, anchor="w").pack(fill="x")
         self._lbl(
@@ -2473,16 +2666,17 @@ class FlowMixin:
         self._lbl(status_col, "", 8, fg=T.MUTED, bg=T.CARD, anchor="w", justify="left", textvariable=self.env_hint_var).pack(anchor="w")
         self.env_buttons = tk.Frame(env_row, bg=T.CARD)
         self.env_buttons.pack(side="right")
-        self.env_start_btn = tk.Button(
-            self.env_buttons, text="Start session", command=self._on_start_env, font=("Segoe UI", 9, "bold"),
-            relief="flat", bd=0, highlightthickness=0, bg=T.PURPLE, fg="#FFFFFF", activebackground=T.PURPLE_DARK,
-            activeforeground="#FFFFFF", cursor="hand2", padx=S(10), pady=S(5),
-        )
-        self.env_restart_btn = self._sidebar_button(self.env_buttons, "Restart", self._on_restart_env)
-        self.env_shutdown_btn = self._sidebar_button(self.env_buttons, "Shut down", self._on_shutdown_env)
+        self.env_start_btn = self._button(self.env_buttons, "Start session", self._on_start_env, "primary")
+        self.env_start_btn.configure(font=("Segoe UI", 8, "bold"), padx=S(10), pady=S(5))
+        self.env_restart_btn = self._button(self.env_buttons, "Restart", self._on_restart_env, "secondary")
+        self.env_restart_btn.configure(font=("Segoe UI", 8, "bold"), padx=S(10), pady=S(5))
+        self.env_shutdown_btn = self._button(self.env_buttons, "Shut down", self._on_shutdown_env, "secondary")
+        self.env_shutdown_btn.configure(font=("Segoe UI", 8, "bold"), padx=S(10), pady=S(5))
 
         # Folders and backups card.
-        tool_card = RoundedCard(body, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=10, padx=14, pady=10)
+        tool_card = RoundedCard(
+            body, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=S(10), padx=S(14), pady=S(10),
+        )
         tool_card.pack(fill="x", pady=S(5))
         self._lbl(tool_card.body, "Folders and backups", 10, "bold", bg=T.CARD, anchor="w").pack(fill="x")
         self._lbl(
@@ -2506,7 +2700,9 @@ class FlowMixin:
         tool_row.winfo_children()[-1].pack(side="left")
 
         # Advanced tools card.
-        adv_card = RoundedCard(body, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=10, padx=14, pady=10)
+        adv_card = RoundedCard(
+            body, fill=T.CARD, border=T.BORDER, outer_bg=T.BG, radius=S(10), padx=S(14), pady=S(10),
+        )
         adv_card.pack(fill="x", pady=S(5))
         self._lbl(adv_card.body, "Advanced tools", 10, "bold", bg=T.CARD, anchor="w").pack(fill="x")
         self._lbl(
@@ -2530,7 +2726,9 @@ class FlowMixin:
         # About card.
         from .. import __version__
 
-        about = RoundedCard(body, fill=T.SUBTLE_BG, border=T.BORDER, outer_bg=T.BG, radius=10, padx=14, pady=10)
+        about = RoundedCard(
+            body, fill=T.SUBTLE_BG, border=T.BORDER, outer_bg=T.BG, radius=S(10), padx=S(14), pady=S(10),
+        )
         about.pack(fill="x", pady=S(5))
         self._lbl(about.body, f"Hardware Identity Sandbox {__version__}", 9, "bold", bg=T.SUBTLE_BG, anchor="w").pack(fill="x")
         self._lbl(

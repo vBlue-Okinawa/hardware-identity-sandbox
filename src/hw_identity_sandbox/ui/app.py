@@ -40,6 +40,7 @@ from ..service import SandboxService
 from . import theme as T
 from .flow import FlowMixin
 from .icons import draw_icon
+from .widgets import RoundedCard
 
 _SCALE = 1.0
 
@@ -62,8 +63,8 @@ def _format_local(iso_timestamp: str) -> str:
 
 _BUTTON_STYLES = {
     "primary": {"bg": T.PURPLE, "fg": "#FFFFFF", "active_bg": T.PURPLE_DARK, "border": T.PURPLE},
-    "secondary": {"bg": T.CARD, "fg": T.TEXT, "active_bg": T.CARD_HOVER, "border": T.BORDER},
-    "danger": {"bg": T.CARD, "fg": T.RED_BRIGHT, "active_bg": T.RED_BG, "border": T.BORDER},
+    "secondary": {"bg": T.SUBTLE_BG, "fg": T.TEXT, "active_bg": T.PURPLE_BG, "border": T.BORDER},
+    "danger": {"bg": T.SUBTLE_BG, "fg": T.RED_BRIGHT, "active_bg": T.RED_BG, "border": T.BORDER},
 }
 
 
@@ -266,7 +267,7 @@ class SandboxApp(FlowMixin, tk.Tk):
             bd=0,
             highlightthickness=1,
             highlightbackground=st["border"],
-            highlightcolor=st["border"],
+            highlightcolor=T.PURPLE_BRIGHT,
             bg=st["bg"],
             fg=st["fg"],
             activebackground=st["active_bg"],
@@ -635,30 +636,40 @@ class SandboxApp(FlowMixin, tk.Tk):
             ("backups", "Backups", "database"),
             ("settings", "Settings", "gear"),
         ):
-            row = tk.Frame(self.sidebar, bg=T.SIDEBAR, cursor="hand2")
-            row.pack(fill="x", padx=S(8), pady=S(2))
+            card = RoundedCard(
+                self.sidebar, fill=T.SIDEBAR, border=T.SIDEBAR, outer_bg=T.SIDEBAR, radius=S(8),
+                padx=S(10), pady=0, min_height=S(36),
+            )
+            card.pack(fill="x", padx=S(6), pady=S(2))
+            card.canvas.configure(cursor="hand2")
+            row = card.body
+            row.configure(bg=T.SIDEBAR, cursor="hand2")
             ic = tk.Canvas(row, width=S(22), height=S(22), bg=T.SIDEBAR, highlightthickness=0, bd=0, cursor="hand2")
             draw_icon(ic, icon_name, S(11), S(11), S(16), T.MUTED)
-            ic.pack(side="left", padx=(S(8), S(8)), pady=S(7))
+            ic.pack(side="left", padx=(0, S(8)), pady=S(7))
             lbl = tk.Label(row, text=label, font=font(9), bg=T.SIDEBAR, fg=T.SIDEBAR_TEXT, cursor="hand2", anchor="w")
             lbl.pack(side="left", fill="x", expand=True, pady=S(8))
 
             def select(_event=None, k=key):
                 self._show_page(k)
 
-            def hover(on=True, r=row, c=ic, l=lbl, k=key):
+            def hover(on=True, c=card, r=row, canvas_icon=ic, l=lbl, k=key):
                 if getattr(self, "_active_nav", "") == k:
                     return
                 bg = T.SUBTLE_BG if on else T.SIDEBAR
+                border = T.BORDER if on else T.SIDEBAR
+                c.set_colors(bg, border)
                 r.configure(bg=bg)
-                c.configure(bg=bg)
-                l.configure(bg=bg)
+                canvas_icon.configure(bg=bg)
+                l.configure(bg=bg, fg=T.TEXT if on else T.SIDEBAR_TEXT)
 
-            for widget in (row, ic, lbl):
+            widgets = (card.canvas, row, ic, lbl)
+            for widget in widgets:
                 widget.bind("<Button-1>", select)
-                widget.bind("<Enter>", lambda _e, fn=hover: fn(True))
-                widget.bind("<Leave>", lambda _e, fn=hover: fn(False))
-            self._mgmt_nav[key] = {"row": row, "icon": ic, "label": lbl, "icon_name": icon_name}
+            self._bind_hover_region(card, widgets, lambda: hover(True), lambda: hover(False))
+            self._mgmt_nav[key] = {
+                "row": row, "card": card, "icon": ic, "label": lbl, "icon_name": icon_name,
+            }
 
         tk.Frame(self.sidebar, bg=T.BORDER, height=1).pack(fill="x", padx=S(12), pady=(S(10), S(8)))
         tk.Label(
@@ -674,6 +685,8 @@ class SandboxApp(FlowMixin, tk.Tk):
             selected = key == active
             bg = T.PURPLE_BG if selected else T.SIDEBAR
             fg = "#FFFFFF" if selected else T.SIDEBAR_TEXT
+            parts["card"].set_colors(bg, T.PURPLE if selected else T.SIDEBAR)
+            parts["card"].refresh()
             parts["row"].configure(bg=bg)
             parts["icon"].configure(bg=bg)
             parts["label"].configure(bg=bg, fg=fg, font=font(9, "bold") if selected else font(9))

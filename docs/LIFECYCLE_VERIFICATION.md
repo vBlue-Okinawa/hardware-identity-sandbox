@@ -1,6 +1,8 @@
-# Lifecycle verification — version 1.7.0
+# Lifecycle verification — version 1.8.0
 
 Date: 2026-12-30. Host: Windows 11 Home (build 26300), AMD64, Python 3.12.10.
+
+Version 1.8.0 is a visual refinement only; no Cleaner, profile storage or lifecycle code changed. `PYTHONPATH=src .venv/Scripts/python.exe scripts/verify_lifecycles.py` was re-run on 2026-12-30 and exited 0 with the same results recorded below (cleaner clean/backup with 14 matching SHA-256 files, byte-identical restore in a second process, tamper refusal with backup kept, and simulated profile storage lifecycle across two processes). The sections below retain the full 1.7.0 evidence and classification.
 All checks used isolated fixture folders under the system temporary folder. No real game installation, personal file, registry identity value, hardware setting or VM was touched.
 
 ## Purpose

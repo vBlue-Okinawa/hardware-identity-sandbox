@@ -80,17 +80,20 @@ class RoundedCard(tk.Frame):
             (w - 2 * r, h - 2 * r, w, h), (0, h - 2 * r, 2 * r, h),
         ):
             self.canvas.create_oval(x0, y0, x1, y1, fill=self._fill, outline="", tags=("cardshape", "cardfill"))
-        # Thin border: four arcs and four straight edges.
+        # Border thickness follows the DPI-scaled corner radius so outlines
+        # stay visually equal on 100%-200% Windows display scaling.
         border = self._border
-        width = 1
-        self.canvas.create_arc(0.5, 0.5, 2 * r - 0.5, 2 * r - 0.5, start=90, extent=90, style=tk.ARC, outline=border, width=width, tags=("cardshape", "cardborder"))
-        self.canvas.create_arc(w - 2 * r + 0.5, 0.5, w - 0.5, 2 * r - 0.5, start=0, extent=90, style=tk.ARC, outline=border, width=width, tags=("cardshape", "cardborder"))
-        self.canvas.create_arc(w - 2 * r + 0.5, h - 2 * r + 0.5, w - 0.5, h - 0.5, start=270, extent=90, style=tk.ARC, outline=border, width=width, tags=("cardshape", "cardborder"))
-        self.canvas.create_arc(0.5, h - 2 * r + 0.5, 2 * r - 0.5, h - 0.5, start=180, extent=90, style=tk.ARC, outline=border, width=width, tags=("cardshape", "cardborder"))
-        self.canvas.create_line(r, 0.5, w - r, 0.5, fill=border, width=width, tags=("cardshape", "cardborder"))
-        self.canvas.create_line(r, hf - 0.5, w - r, hf - 0.5, fill=border, width=width, tags=("cardshape", "cardborder"))
-        self.canvas.create_line(0.5, r, 0.5, h - r, fill=border, width=width, tags=("cardshape", "cardborder"))
-        self.canvas.create_line(wf - 0.5, r, wf - 0.5, h - r, fill=border, width=width, tags=("cardshape", "cardborder"))
+        width = max(1, int(round(self._radius / 10.0))) if self._radius > 10 else 1
+        p = width / 2.0
+        arc = 2 * r - p
+        self.canvas.create_arc(p, p, arc, arc, start=90, extent=90, style=tk.ARC, outline=border, width=width, tags=("cardshape", "cardborder"))
+        self.canvas.create_arc(w - arc, p, w - p, arc, start=0, extent=90, style=tk.ARC, outline=border, width=width, tags=("cardshape", "cardborder"))
+        self.canvas.create_arc(w - arc, h - arc, w - p, h - p, start=270, extent=90, style=tk.ARC, outline=border, width=width, tags=("cardshape", "cardborder"))
+        self.canvas.create_arc(p, h - arc, arc, h - p, start=180, extent=90, style=tk.ARC, outline=border, width=width, tags=("cardshape", "cardborder"))
+        self.canvas.create_line(r, p, w - r, p, fill=border, width=width, tags=("cardshape", "cardborder"))
+        self.canvas.create_line(r, hf - p, w - r, hf - p, fill=border, width=width, tags=("cardshape", "cardborder"))
+        self.canvas.create_line(p, r, p, h - r, fill=border, width=width, tags=("cardshape", "cardborder"))
+        self.canvas.create_line(wf - p, r, wf - p, h - r, fill=border, width=width, tags=("cardshape", "cardborder"))
         # Keep the embedded body above the painted card background.
         self.canvas.tag_raise(self._window)
 
@@ -123,3 +126,23 @@ class RoundedCard(tk.Frame):
             self.canvas.itemconfigure("cardborder", outline=color)
         except tk.TclError:
             pass
+
+    def set_fill(self, color: str) -> None:
+        if color == self._fill:
+            return
+        self._fill = color
+        try:
+            self.canvas.itemconfigure("cardfill", fill=color)
+            self.body.configure(bg=color)
+        except tk.TclError:
+            pass
+
+    def set_colors(self, fill: str, border: str) -> None:
+        self.set_fill(fill)
+        self.set_border(border)
+
+    def refresh(self) -> None:
+        """Repaint every card primitive (used after colours change while hidden)."""
+        self._drawn_size = (0, 0)
+        self._sync()
+

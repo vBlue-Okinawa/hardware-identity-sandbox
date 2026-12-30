@@ -1,6 +1,6 @@
 # Development, Testing and Quality Report
 
-Version 1.7.0 (follow-up to the 1.4.0, 1.3.0 and 1.2.0 reports below), 2026-12-30. Development host: Windows 11 Home (build 26300), AMD64, Python 3.12.10. All automated tests used temporary directories and fixtures; no real game installation or personal file was cleaned in 1.7.0 development. Sections 1-9 record the history of versions up to 1.2.0; section 10 records version 1.3.0, including its real-file deletion incident; section 11 records version 1.4.0; section 12 records version 1.5.0; sections 15-16 record versions 1.6.1 and 1.7.0.
+Version 1.8.0 (follow-up to the 1.4.0, 1.3.0 and 1.2.0 reports below), 2026-12-30. Development host: Windows 11 Home (build 26300), AMD64, Python 3.12.10. All automated tests used temporary directories and fixtures; no real game installation or personal file was cleaned in 1.7.0 or 1.8.0 development. Sections 1-9 record the history of versions up to 1.2.0; section 10 records version 1.3.0, including its real-file deletion incident; section 11 records version 1.4.0; section 12 records version 1.5.0; sections 15-16 record versions 1.6.1 and 1.7.0; section 17 records version 1.8.0.
 
 > **Audit incident disclosure (1.3.0, still relevant):** during the independent 1.3.0 audit, an ad-hoc script used a temporary cleaner environment without a fake registry reader. It found the real Rust install and moved 102 real allow-listed log/media files into a temporary backup folder that was deleted on exit. Those files are not recoverable. Section 10 has the full disclosure. Version 1.4.0 adds fail-closed boundaries and regression tests; see section 11.
 
@@ -431,3 +431,30 @@ An independent auditor reviewed the worktree before commit. Findings fixed and r
 - **Dead code and coupling:** removed unused legacy sidebar methods (`_build_sidebar`, `_nav_button`), `_set_progress_steps`, `_game_status_info`, dead ring-icon logic, unused state fields, and unused `_action_btn`/`_pill`/`_back_btn` parameters; UI installation detection now uses public `CleanerService.detect_installations()`.
 - **Not changed in this pass (quality follow-up, not release-blocking):** `ui/app.py` and `ui/flow.py` remain large mixed modules with some duplicated card/status scaffolding and a single busy flag shared across mixins. A future refactor should split page modules, centralize the operation gate and add 150% layout assertions for the new management pages.
 - **Audit scope note:** the structured scores from the auditor were low on design/quality because of the monolith size and dead code; the functional, honesty and packaging findings above were fixed, and the remaining refactor was deferred to avoid replacing working backend behavior late in the release.
+
+## 17. Version 1.8.0 visual refinement pass
+
+Version 1.8.0 is a visual refinement only. No Cleaner, profile storage, backup or CLI behaviour changed. The layout, navigation, black/purple scheme, compact 1160x740 (minimum 1040x680) window, wording, risk dialogue, progress/result screens and management pages are preserved.
+
+### Changes
+
+- 30 local artwork PNGs: `ui/assets/{robrun,rust}/{card,banner,logo}@{1x,1.25x,1.5x,1.75x,2x}.png`, with DPI-scale selection at runtime. Original ROB RUN desert/traveler scene and white italic split wordmark; original Rust misty outpost scene with public-domain Wikimedia Rust logo mark; compact game logos in headers and cleaner backup rows. Old four cropped PNGs removed. No runtime URLs; Pillow development-only; deterministic `scripts/generate_artwork.py`.
+- `RoundedCard`: border width scales with radius, arcs drawn inside the border, body inset inside corners, added `refresh()` to repaint after hidden colour changes; rounded sidebar pills refreshed on page change; stable hover highlight over child controls; fixed action slots; restored full backups content width; rounded warning risk panel, result table and result note; visible secondary/danger button edges and consistent disabled colours; scaled padding and radii.
+- Licensing limitation: official Kefir (ROB RUN) and Facepunch (Rust) artwork is not redistributed because no clear redistribution permission exists. Original permitted stand-ins are used and disclosed in README, CHANGELOG, packaged README.txt and the README Artwork section; no game branding is reused for another game and no Roblox logo is used.
+
+### Checks
+
+- `ruff check src tests scripts --select F,E9`: pass.
+- Full suite: **289 tests**, OK (`Ran 289 tests in 78.589s`), including new `tests/test_art_assets.py` (4 tests) and two new flow tests (hover stability, minimum-width banner clipping/centering); existing image tests now check all 30 variants and higher-DPI dimensions.
+- `scripts/verify_lifecycles.py`: exit 0 with unchanged results (14 fixture files cleaned and SHA-256 matched, byte-identical restore, tamper refused, simulated profile storage across processes).
+- Actual Tk app in mock mode with fixture data (PrintWindow development driver): all ten primary/management captures inspected at 100%; home and ROB RUN/Rust game screens inspected at 125% and 150%; minimum-width home/game inspected at 1040x680. Screenshots refreshed in `docs/screenshots/`; 1.7.0 copies kept in `docs/screenshots/before/`; comparison sheet `docs/screenshots/before-after.jpg`; scaling/minimum-width evidence in `docs/screenshots/qa/`.
+- Visual defects found and fixed during the pass: square child frames covering rounded card corners; game card artwork clipping its own corners; secondary button boundaries invisible against cards; cramped/misaligned profile and backup action columns; backups content width squeezed from 940 px to 838 px by a misplaced header action frame; stale purple nav border pixels after the sidebar was hidden during the flow; square warning risk panel and result table; no compact game branding on identity/progress/result headers and cleaner backup rows.
+- Build and package: `dist\HWIdentitySandbox.exe` 18,351,376 bytes (17.5 MB), SHA-256 `3fcf8f5ac6cd8e3c2ec5d994050a7b138f4c899014e0c3d57f51bf2a48dd0e6b`; `dist\HWIdentitySandbox-1.8.0-win64.zip` 18,058,556 bytes, SHA-256 `ca0753866295e6414b86c96af37dde642ecc654d8e1afeed967e3faf87da9692`; `dist\SHA256SUMS.txt` updated. ZIP integrity test passed. Extracted executable outside the project: `--version` = `Hardware Identity Sandbox 1.8.0`; `--help` exit 0; headless mock diagnostics exit 0; PyInstaller archive listing shows 30 artwork entries; packaged GUI launched, home captured with both card artworks and `v1.8.0`, ROB RUN card click loaded bundled banner, Identity Sandbox click loaded compact ROB RUN logo.
+
+### Limits and not verified
+
+- Official Kefir/Facepunch artwork is not bundled; original artwork is used instead.
+- Tk canvas shapes are not anti-aliased; rounded borders show slight pixel stepping on close inspection while remaining geometrically aligned.
+- 175%/200% artwork variants exist and pass static dimension checks; they were not viewed on a matching display.
+- Rust banner and compact logos in the packaged window, and packaged interaction beyond home, ROB RUN game and identity screens, were not clicked through; they are covered by unit tests and source-app captures.
+- GitHub push/release was not possible: no remote and no `gh` CLI or GitHub credentials exist in this workspace.

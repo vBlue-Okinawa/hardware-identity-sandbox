@@ -54,6 +54,33 @@ def gather_texts(widget) -> str:
     return "\n".join(texts)
 
 
+def gather_images(widget) -> str:
+    images: list[str] = []
+
+    def gather(current):
+        for child in current.winfo_children():
+            if isinstance(child, tk.Label):
+                try:
+                    value = str(child.cget("image"))
+                    if value:
+                        images.append(value)
+                except tk.TclError:
+                    pass
+            elif isinstance(child, tk.Canvas):
+                try:
+                    for item in child.find_all():
+                        if child.type(item) == "image":
+                            value = str(child.itemcget(item, "image"))
+                            if value:
+                                images.append(value)
+                except tk.TclError:
+                    pass
+            gather(child)
+
+    gather(widget)
+    return "\n".join(images)
+
+
 class UiFlowTests(unittest.TestCase):
     def setUp(self):
         try:
@@ -174,21 +201,107 @@ class UiFlowTests(unittest.TestCase):
         self.assertEqual(app.current_page, "identity")
 
     # ------------------------------------------------------------------ selection and functions
+    def test_home_card_hover_stays_stable_between_child_widgets(self):
+        from hw_identity_sandbox.ui import theme as T
+
+        app = self.app
+        self._wait_game_status()
+        app._selected_game = None
+        app._home_highlight = "robrun"
+        app._render_home()
+        app.update()
+        card = app.game_cards["rust"]["frame"]
+        badge = app.game_cards["rust"]["badge"]
+        base = card._border
+        hover = T.PURPLE
+        self.assertNotEqual(base, hover)
+        with patch.object(app, "_pointer_inside", return_value=True):
+            badge.event_generate("<Enter>")
+            app.update()
+            self.assertEqual(card._border, hover)
+            # Moving to another child schedules a leave check; inside the card it must keep the highlight.
+            badge.event_generate("<Leave>")
+            deadline = time.time() + 0.25
+            while time.time() < deadline:
+                app.update()
+                time.sleep(0.01)
+            self.assertEqual(card._border, hover)
+        with patch.object(app, "_pointer_inside", return_value=False):
+            badge.event_generate("<Leave>")
+            deadline = time.time() + 0.5
+            while card._border != base and time.time() < deadline:
+                app.update()
+                time.sleep(0.01)
+            self.assertEqual(card._border, base)
+
+    def test_game_banner_centres_and_survives_minimum_window_width(self):
+        from hw_identity_sandbox.ui.app import S
+
+        app = self.app
+        self._wait_game_status()
+        app.geometry(f"{S(1040)}x{S(680)}+40+20")
+        app.update_idletasks()
+        app.update()
+        app._open_game("robrun")
+        app.update_idletasks()
+        app.update()
+        canvas = app._banner_canvas
+        banner = app._art_image("robrun", "banner")
+        self.assertIsNotNone(canvas)
+        self.assertIsNotNone(banner)
+        self.assertEqual(canvas.winfo_height(), banner.height())
+        x, y = canvas.coords(canvas.find_all()[0])
+        self.assertLess(x, 0, "outer scenery should clip at the minimum window width")
+        self.assertLessEqual(abs(x - (canvas.winfo_width() - banner.width()) / 2), 1.5)
+        self.assertEqual(y, 0)
+        # The centred wordmark must stay fully inside the clipped banner.
+        self.assertGreaterEqual(banner.width() * 0.12 + x, 0)
+        self.assertLessEqual(banner.width() * 0.88 + x, canvas.winfo_width())
+
     def test_home_shows_supported_games_artwork_status_and_opens_game(self):
         app = self.app
         self._wait_game_status()
         self.assertEqual(app.current_page, "home")
         self.assertEqual(set(app.game_cards), {"rust", "robrun"})
-        self.assertIsNotNone(app._art_image("rust.png", 2))
-        self.assertIsNotNone(app._art_image("robrun.png", 2))
-        self.assertIsNotNone(app._art_image("robrun-banner.png", 1))
+        # Artwork comes from local, DPI-matched PNG variants (no runtime URLs).
+        tag = app._art_scale_tag(app._scale)
+        factor = float(tag.rstrip("x"))
+        for game_id in ("rust", "robrun"):
+            for kind, logical in (("card", (330, 74)), ("banner", (1100, 220)), ("logo", (92, 22))):
+                image = app._art_image(game_id, kind)
+                self.assertIsNotNone(image, f"{game_id} {kind}")
+                self.assertEqual(
+                    (image.width(), image.height()),
+                    (int(round(logical[0] * factor)), int(round(logical[1] * factor))),
+                )
+        self.assertIsNone(app._art_image("unknown", "card"))
+        self.assertIsNone(app._art_image("rust", "poster"))
+        self.assertEqual(app._art_scale_tag(1.0), "1x")
+        self.assertEqual(app._art_scale_tag(1.25), "1.25x")
+        self.assertEqual(app._art_scale_tag(1.5), "1.5x")
+        self.assertEqual(app._art_scale_tag(1.75), "1.75x")
+        self.assertEqual(app._art_scale_tag(2.0), "2x")
+        # Every supported game has its own distinct card artwork.
+        rust_card = app._art_image("rust", "card")
+        robrun_card = app._art_image("robrun", "card")
+        self.assertNotEqual(
+            (rust_card.get(10, 10), rust_card.get(rust_card.width() // 2, rust_card.height() // 2)),
+            (robrun_card.get(10, 10), robrun_card.get(robrun_card.width() // 2, robrun_card.height() // 2)),
+        )
         self.assertEqual(app.game_cards["rust"]["badge"].cget("text"), "Installed · Ready")
         self.assertEqual(app.game_cards["robrun"]["badge"].cget("text"), "Installed · Ready")
+        home_images = gather_images(app.pages["home"])
+        self.assertIn(str(app._art_image("rust", "card")), home_images)
+        self.assertIn(str(app._art_image("robrun", "card")), home_images)
+        # Higher-DPI variants load at their exact physical pixel dimensions.
+        high_dpi = app._art_image("rust", "card", scale=1.5)
+        self.assertEqual((high_dpi.width(), high_dpi.height()), (495, 111))
         # Navigation arrow opens the game function screen.
         app.game_cards["rust"]["button"].invoke()
         self._pump()
         self.assertEqual(app.current_page, "game")
         self.assertEqual(app._selected_game, "rust")
+        self.assertIn(str(app._art_image("rust", "banner")), gather_images(app.pages["game"]))
         # Home has no management sidebar; footer status and version are present.
         self.assertEqual(app.footer_status_var.get(), "Rust detected (read-only)")
         self.assertTrue(app.footer_status_var.get())
@@ -212,6 +325,7 @@ class UiFlowTests(unittest.TestCase):
         app._flow_identity_card_btn.invoke()
         self._pump()
         self.assertEqual(app.current_page, "identity")
+        self.assertIn(str(app._art_image("rust", "logo")), gather_images(app.pages["identity"]))
         joined_identity = gather_texts(app.pages["identity"])
         self.assertIn("Temporary Identity Profile", joined_identity)
         self.assertIn("Persistent Identity Profile", joined_identity)
@@ -485,6 +599,7 @@ class UiFlowTests(unittest.TestCase):
         joined = gather_texts(app.pages["backups"])
         self.assertIn("Verify integrity", joined)
         self.assertIn("Rust — Before Cleaner", joined)
+        self.assertIn(str(app._art_image("rust", "logo")), gather_images(app.pages["backups"]))
         # Integrity verification uses real checksums.
         app._verify_all_backups()
         self._pump()
