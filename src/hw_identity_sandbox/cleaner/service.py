@@ -14,14 +14,17 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from .. import APP_NAME, __version__
-from ..models import utc_now
+from ..models import parse_utc, utc_now
+from ..settings import BackupPolicy, load_settings
 from ..store import ProfileStore, atomic_write_json
 from .detector import build_installations, build_rules, environment_paths
 from .models import (
@@ -119,16 +122,36 @@ def _safe_join(root: Path, relative: str) -> Path | None:
     return candidate
 
 
-def _parent_links_safe(root: Path, target: Path) -> bool:
-    """Reject any symlink/junction between root and target."""
-    if _is_link(root) or _is_link(target):
+def _parent_dirs_safe(root: Path, target: Path, cache: dict[str, bool] | None = None) -> bool:
+    """Reject a symlink/junction root or any linked parent between root and target.
+
+    The target itself is checked by the caller with a single no-follow stat.
+    An optional per-operation cache stores each parent folder result, which
+    avoids thousands of repeated checks on large cleanups and restores.
+    """
+    root_key = _norm(root)
+    if cache is not None:
+        cached_root = cache.get(root_key)
+        if cached_root is None:
+            cached_root = not _is_link(root)
+            cache[root_key] = cached_root
+        if not cached_root:
+            return False
+    elif _is_link(root):
         return False
     try:
         current = target.parent
-        root_key = _norm(root)
         while _norm(current) != root_key:
-            if _is_link(current):
-                return False
+            key = _norm(current)
+            if cache is not None and key in cache:
+                if not cache[key]:
+                    return False
+            else:
+                safe = not _is_link(current)
+                if cache is not None:
+                    cache[key] = safe
+                if not safe:
+                    return False
             parent = current.parent
             if parent == current:
                 return False
@@ -136,6 +159,13 @@ def _parent_links_safe(root: Path, target: Path) -> bool:
     except OSError:
         return False
     return True
+
+
+def _parent_links_safe(root: Path, target: Path, cache: dict[str, bool] | None = None) -> bool:
+    """Full safety check including the target path itself."""
+    if _is_link(target):
+        return False
+    return _parent_dirs_safe(root, target, cache)
 
 
 def _relative_allowed(rule: CleanupRule, relative: str) -> bool:
@@ -184,6 +214,7 @@ class CleanerService:
         self._last_result: CleanupResult | None = None
         self._last_restore: RestoreResult | None = None
         self._startup_warning: str | None = None
+        self._settings_warnings: list[str] = []
         try:
             self.transactions_dir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -203,8 +234,18 @@ class CleanerService:
             pass
 
     def _current_rules(self) -> tuple[tuple[DetectedInstallation, ...], list[CleanupRule]]:
-        installations = build_installations(self.env, self.registry_reader)
+        settings, warnings = load_settings(self.data_dir)
+        self._settings_warnings = list(warnings)
+        custom_paths = {
+            "rust": settings.custom_rust_paths,
+            "robrun": settings.custom_robrun_paths,
+        }
+        installations = build_installations(self.env, self.registry_reader, custom_paths=custom_paths)
         return installations, build_rules(self.env, installations, self.data_dir)
+
+    def _backup_policy(self) -> BackupPolicy:
+        settings, _warnings = load_settings(self.data_dir)
+        return settings.backup_policy
 
     def _approved_roots(self, rules: list[CleanupRule]) -> set[str]:
         return {_norm(rule.root) for rule in rules}
@@ -269,6 +310,7 @@ class CleanerService:
             recovered.extend(new_recovered)
             warnings.extend(recovery_warnings)
             installations, rules = self._current_rules()
+            warnings.extend(self._settings_warnings)
             candidates: list[CleanupCandidate] = []
             rules_scanned = 0
             truncated = False
@@ -277,20 +319,13 @@ class CleanerService:
                 rules_scanned += 1
                 if not self._safe_root_exists(rule.root):
                     continue
-                rule_files, rule_truncated, rule_warnings = self._scan_rule(rule, now)
+                rule_entries, rule_truncated, rule_warnings = self._scan_rule(rule, now)
                 warnings.extend(rule_warnings)
                 truncated = truncated or rule_truncated
-                if not rule_files:
+                if not rule_entries:
                     continue
-                size = 0
-                for relative in rule_files:
-                    full = _safe_join(rule.root, relative)
-                    if full is None:
-                        continue
-                    try:
-                        size += full.stat(follow_symlinks=False).st_size
-                    except OSError:
-                        continue
+                rule_files = [relative for relative, _size in rule_entries]
+                size = sum(entry_size for _relative, entry_size in rule_entries)
                 digest = hashlib.sha256(f"{rule.group}|{rule.rule_id}|{_norm(rule.root)}".encode("utf-8")).hexdigest()[:12]
                 candidates.append(
                     CleanupCandidate(
@@ -340,9 +375,9 @@ class CleanerService:
         except OSError:
             return False
 
-    def _scan_rule(self, rule: CleanupRule, now: float) -> tuple[list[str], bool, list[str]]:
+    def _scan_rule(self, rule: CleanupRule, now: float) -> tuple[list[tuple[str, int]], bool, list[str]]:
         root = rule.root
-        files: list[str] = []
+        entries_found: list[tuple[str, int]] = []
         warnings: list[str] = []
         truncated = False
         warned = 0
@@ -350,49 +385,48 @@ class CleanerService:
         while stack:
             folder, depth = stack.pop()
             try:
-                entries = list(os.scandir(folder))
+                iterator = os.scandir(folder)
             except OSError as exc:
                 if warned < 5:
                     warnings.append(f"Could not read '{folder}': {exc.strerror or exc}")
                     warned += 1
                 continue
-            for entry in entries:
-                try:
-                    if entry.is_symlink() or (hasattr(entry, "is_junction") and entry.is_junction()):
-                        continue
-                    name = entry.name
-                    lower_name = name.lower()
-                    if entry.is_dir(follow_symlinks=False):
-                        if rule.recursive and depth < rule.max_depth and lower_name not in _DENY_SEGMENTS:
-                            stack.append((Path(entry.path), depth + 1))
-                        continue
-                    if not entry.is_file(follow_symlinks=False):
-                        continue
+            with iterator:
+                for entry in iterator:
                     try:
-                        relative_path = Path(entry.path).relative_to(root)
-                    except ValueError:
-                        continue
-                    if not _relative_allowed(rule, relative_path.as_posix()):
-                        continue
-                    if rule.min_age_seconds > 0:
+                        if entry.is_symlink() or (hasattr(entry, "is_junction") and entry.is_junction()):
+                            continue
+                        lower_name = entry.name.lower()
+                        if entry.is_dir(follow_symlinks=False):
+                            if rule.recursive and depth < rule.max_depth and lower_name not in _DENY_SEGMENTS:
+                                stack.append((Path(entry.path), depth + 1))
+                            continue
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
                         try:
-                            age = now - entry.stat(follow_symlinks=False).st_mtime
+                            relative_path = Path(entry.path).relative_to(root)
+                        except ValueError:
+                            continue
+                        if not _relative_allowed(rule, relative_path.as_posix()):
+                            continue
+                        try:
+                            entry_stat = entry.stat(follow_symlinks=False)
                         except OSError:
                             continue
-                        if age < rule.min_age_seconds:
+                        if rule.min_age_seconds > 0 and now - entry_stat.st_mtime < rule.min_age_seconds:
                             continue
-                    files.append(relative_path.as_posix())
-                    if len(files) >= MAX_FILES_PER_RULE:
-                        truncated = True
-                        warnings.append(
-                            f"Scan limit reached for '{rule.title}'. Clean this location, then scan again for more files."
-                        )
-                        stack.clear()
-                        break
-                except OSError:
-                    continue
-        files.sort()
-        return files, truncated, warnings
+                        entries_found.append((relative_path.as_posix(), entry_stat.st_size))
+                        if len(entries_found) >= MAX_FILES_PER_RULE:
+                            truncated = True
+                            warnings.append(
+                                f"Scan limit reached for '{rule.title}'. Clean this location, then scan again for more files."
+                            )
+                            stack.clear()
+                            break
+                    except OSError:
+                        continue
+        entries_found.sort(key=lambda item: item[0])
+        return entries_found, truncated, warnings
 
     # ------------------------------------------------------------------ cleanup
     def clean(
@@ -431,6 +465,7 @@ class CleanerService:
             # Build the manifest before moving any file.
             items: list[dict] = []
             seen: set[str] = set()
+            link_cache: dict[str, bool] = {}
             used_candidates = 0
             for candidate in file_candidates:
                 rule = approved_rules.get((candidate.rule_id, _norm(candidate.root)))
@@ -447,7 +482,7 @@ class CleanerService:
                         continue
                     normalized_relative = PurePosixPath(relative).as_posix()
                     source = _safe_join(rule.root, normalized_relative)
-                    if source is None or not _parent_links_safe(rule.root, source):
+                    if source is None or not _parent_dirs_safe(rule.root, source, link_cache):
                         errors.append(f"Skipped unsafe path in {candidate.title}: {relative}")
                         continue
                     key = _norm(source)
@@ -455,18 +490,20 @@ class CleanerService:
                         continue
                     seen.add(key)
                     try:
-                        if not source.is_file() or _is_link(source):
-                            skipped.append(str(source))
-                            continue
-                        file_stat = source.stat(follow_symlinks=False)
+                        file_stat = os.stat(source, follow_symlinks=False)
                     except OSError:
+                        skipped.append(str(source))
+                        continue
+                    if not stat.S_ISREG(file_stat.st_mode):
                         skipped.append(str(source))
                         continue
                     if rule.min_age_seconds > 0 and time.time() - file_stat.st_mtime < rule.min_age_seconds:
                         skipped.append(str(source))
                         continue
                     size = file_stat.st_size
-                    backup_rel = f"files/{len(items):05d}/{normalized_relative}"
+                    # Flat backup layout: one index-prefixed file per item avoids
+                    # creating thousands of per-file folders on large cleanups.
+                    backup_rel = f"files/{len(items):05d}-{PurePosixPath(normalized_relative).name}"
                     items.append(
                         {
                             "root": str(rule.root),
@@ -489,7 +526,8 @@ class CleanerService:
             if progress is not None:
                 progress("cleaning", 0, total)
             if items:
-                txn_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:8]
+                txn_now = datetime.now(timezone.utc)
+                txn_id = txn_now.strftime("%Y%m%dT%H%M%S") + f"{txn_now.microsecond:06d}" + "-" + uuid.uuid4().hex[:8]
                 txn = self.transactions_dir / txn_id
                 manifest_path = txn / "manifest.json"
                 manifest = {
@@ -513,8 +551,17 @@ class CleanerService:
                     for index, item in enumerate(items):
                         if progress is not None:
                             progress("cleaning", index, total)
-                        source = _safe_join(Path(item["root"]), item["relative"])
-                        if source is None or not _parent_links_safe(Path(item["root"]), source):
+                        root = Path(item["root"])
+                        source = _safe_join(root, item["relative"])
+                        if source is None or not _parent_dirs_safe(root, source, link_cache):
+                            errors.append(f"Skipped unsafe path: {item['relative']}")
+                            continue
+                        try:
+                            current_stat = os.stat(source, follow_symlinks=False)
+                        except OSError as exc:
+                            errors.append(f"Could not clean '{source.name}': {exc.strerror or exc}")
+                            continue
+                        if not stat.S_ISREG(current_stat.st_mode):
                             errors.append(f"Skipped unsafe path: {item['relative']}")
                             continue
                         destination = txn / Path(PurePosixPath(item["backup"]))
@@ -523,7 +570,6 @@ class CleanerService:
                             continue
                         temp_path = destination.with_name(destination.name + ".part")
                         try:
-                            destination.parent.mkdir(parents=True, exist_ok=True)
                             try:
                                 # Same-volume move is atomic and fast.
                                 os.replace(source, destination)
@@ -559,6 +605,9 @@ class CleanerService:
                         backup_id = txn_id
                     else:
                         shutil.rmtree(txn, ignore_errors=True)
+                    pruned = self.prune_backups() if backup_id else 0
+                    if pruned:
+                        self._log("info", "Removed %d expired cleaner backup(s) after cleanup.", pruned)
                 except Exception as exc:
                     # Unexpected failure: roll back now. If this process dies,
                     # the in_progress manifest is rolled back on next start.
@@ -631,7 +680,7 @@ class CleanerService:
                 return None
             if (
                 backup_rel.is_absolute()
-                or len(backup_rel.parts) < 3
+                or len(backup_rel.parts) < 2
                 or backup_rel.parts[0] != "files"
                 or any(part in ("", ".", "..") for part in backup_rel.parts)
             ):
@@ -664,6 +713,8 @@ class CleanerService:
         restored_bytes = 0
         conflicts: list[str] = []
         errors: list[str] = []
+        link_cache: dict[str, bool] = {}
+        ensured_dirs: set[str] = set()
         for item in items:
             root = Path(item["root"])
             if _norm(root) not in approved:
@@ -674,18 +725,29 @@ class CleanerService:
             if source is None or backup is None or not _is_within(backup, txn):
                 errors.append(f"Skipped unsafe backup entry: {item.get('relative', '?')}")
                 continue
-            if not backup.is_file() or _is_link(backup):
+            try:
+                backup_stat = os.stat(backup, follow_symlinks=False)
+            except OSError:
                 continue
-            if not _parent_links_safe(root, source):
+            if not stat.S_ISREG(backup_stat.st_mode):
+                continue
+            expected_size = int(item.get("size", 0) or 0)
+            if expected_size > 0 and backup_stat.st_size != expected_size:
+                errors.append(f"Backup file size mismatch for '{item['relative']}'; it was not restored.")
+                continue
+            if not _parent_dirs_safe(root, source, link_cache):
                 errors.append(f"Skipped restore through a linked folder: {source}")
                 continue
-            if source.exists() or _is_link(source):
+            if os.path.lexists(source):
                 conflicts.append(str(source))
                 continue
             temp_path = source.with_name(source.name + ".restore-part")
             try:
-                source.parent.mkdir(parents=True, exist_ok=True)
-                size = backup.stat().st_size
+                parent_key = _norm(source.parent)
+                if parent_key not in ensured_dirs:
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    ensured_dirs.add(parent_key)
+                size = backup_stat.st_size
                 try:
                     # Same-volume move is atomic and removes the backup copy.
                     os.replace(backup, source)
@@ -800,6 +862,71 @@ class CleanerService:
             records.sort(key=lambda item: (item.created_at, item.backup_id), reverse=True)
             return records
 
+    def prune_backups(self, policy: BackupPolicy | None = None) -> int:
+        """Apply backup retention to completed cleaner transactions.
+
+        In-progress and needs-attention transactions are never removed. The
+        newest completed backup is always kept. Returns the count removed.
+        """
+        with self._lock:
+            active = policy or self._backup_policy()
+            if not self.transactions_dir.is_dir():
+                return 0
+            try:
+                entries = sorted(self.transactions_dir.iterdir())
+            except OSError:
+                return 0
+            candidates: list[tuple[str, str, Path, float, int]] = []
+            now = datetime.now(timezone.utc)
+            for txn in entries:
+                if not txn.is_dir() or _is_link(txn):
+                    continue
+                manifest = self._load_manifest(txn)
+                if manifest is None:
+                    continue
+                state = manifest.get("state")
+                if state == "restored":
+                    shutil.rmtree(txn, ignore_errors=True)
+                    continue
+                if state != "completed":
+                    continue
+                created_at = str(manifest.get("created_at", ""))
+                try:
+                    age_days = (now - parse_utc(created_at)).total_seconds() / 86400.0
+                except (TypeError, ValueError):
+                    age_days = 0.0
+                size = int(manifest.get("removed_bytes", 0) or 0)
+                candidates.append((created_at, txn.name, txn, age_days, size))
+            if active.max_age_days <= 0 and active.max_backups <= 0 and active.max_total_bytes <= 0:
+                return 0
+            candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            kept_count = 0
+            kept_bytes = 0
+            removed = 0
+            for index, (_created, _name, txn, age_days, size) in enumerate(candidates):
+                should_remove = False
+                if index > 0:
+                    if active.max_age_days > 0 and age_days > active.max_age_days:
+                        should_remove = True
+                    if not should_remove and active.max_backups > 0 and kept_count >= active.max_backups:
+                        should_remove = True
+                    if (
+                        not should_remove
+                        and active.max_total_bytes > 0
+                        and kept_bytes + size > active.max_total_bytes
+                    ):
+                        should_remove = True
+                if should_remove:
+                    try:
+                        shutil.rmtree(txn)
+                        removed += 1
+                    except OSError as exc:
+                        self._log("warning", "Could not remove expired cleaner backup %s: %s", txn.name, exc)
+                    continue
+                kept_count += 1
+                kept_bytes += size
+            return removed
+
     def restore_backup(self, backup_id: str | None = None) -> RestoreResult:
         """Restore a completed backup. Existing files are never overwritten."""
         with self._lock:
@@ -838,7 +965,9 @@ class CleanerService:
             except Exception as exc:
                 errors.append(f"Could not update the backup record: {exc}")
             if not remaining and not errors:
-                shutil.rmtree(txn / "files", ignore_errors=True)
+                # A fully restored backup has no remaining value; remove its folder
+                # so cleaner backups do not accumulate indefinitely.
+                shutil.rmtree(txn, ignore_errors=True)
             if restored and not conflicts and not errors:
                 message = f"Restored {restored} file(s) ({format_bytes(restored_bytes)})."
             elif restored:
@@ -877,13 +1006,23 @@ class CleanerService:
             result = self._last_result
             restore = self._last_restore
             backups = self.list_backups()
+            settings, settings_warnings = load_settings(self.data_dir)
+            policy = settings.backup_policy
+            limit = lambda value, suffix: "unlimited" if value <= 0 else f"{value:g}{suffix}"
             lines: list[str] = [
                 f"Game Cleaner ({APP_NAME} {__version__})",
                 f"Data directory: {self.data_dir}",
                 f"Backup folder: {self.transactions_dir}",
+                "Backup policy: "
+                f"age {limit(policy.max_age_days, ' day(s)')}, "
+                f"count {limit(policy.max_backups, '')}, "
+                f"size {limit(policy.max_total_mb, ' MB')}",
+                f"Custom installation paths: rust={len(settings.custom_rust_paths)}, robrun={len(settings.custom_robrun_paths)}",
                 "Scope: Rust, Robrun (ROB RUN), and allow-listed sandbox leftovers only.",
                 "Protected: anti-cheat folders, saved data, configs, credentials and game binaries.",
             ]
+            for warning in settings_warnings:
+                lines.append(f"Settings warning: {warning}")
             if plan is None:
                 lines.append("Last scan: none")
             else:

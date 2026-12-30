@@ -101,6 +101,22 @@ class CompatibilityTests(unittest.TestCase):
         self.assertIn("Enable-VMTPM", hyperv.detail)
         self.assertEqual(overall_status(checks)[0], WARN)
 
+    def test_disabled_firmware_virtualization_blocks_vtpm_plan(self):
+        host = replace(host_caps(service="Running"), virtualization_firmware_enabled=False)
+        checks = build_compatibility_report(host, self.inventory, self.profile)
+        statuses = {check.check_id: check.status for check in checks}
+        self.assertEqual(statuses["host_hyperv"], WARN)
+        self.assertEqual(statuses["profile_tpm"], WARN)
+        hyperv = next(check for check in checks if check.check_id == "host_hyperv")
+        self.assertIn("virtualization", hyperv.detail.lower())
+
+    def test_old_windows_build_warns(self):
+        host = replace(host_caps(service="Running"), build="9000")
+        checks = build_compatibility_report(host, self.inventory, self.profile)
+        statuses = {check.check_id: check.status for check in checks}
+        self.assertEqual(statuses["host_os"], WARN)
+        self.assertEqual(statuses["profile_tpm"], WARN)
+
     def test_home_edition_message_mentions_hyperv_requirement(self):
         checks = build_compatibility_report(host_caps(service="NotInstalled", edition="Core"), self.inventory, self.profile)
         hyperv = next(check for check in checks if check.check_id == "host_hyperv")
@@ -196,6 +212,8 @@ class ProvisioningTests(unittest.TestCase):
             "$TpmEnabled = $true",
             "Test-IsAdministrator",
             "#requires -Version 5.1",
+            "Required PowerShell cmdlets were not found",
+            "Get-VMNetworkAdapter",
         ):
             self.assertIn(token, script)
         for mac in profile.mac_addresses:

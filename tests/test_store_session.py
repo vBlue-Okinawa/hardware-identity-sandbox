@@ -8,6 +8,7 @@ from pathlib import Path
 from hw_identity_sandbox.errors import ProfileFormatError, StorageError
 from hw_identity_sandbox.generator import ProfileGenerator
 from hw_identity_sandbox.models import Lifetime
+from hw_identity_sandbox.settings import BackupPolicy
 from hw_identity_sandbox.store import InstanceLock, ProfileStore
 
 
@@ -142,6 +143,122 @@ class StoreSessionTests(unittest.TestCase):
         self.assertTrue(any("backup" in warning.lower() for warning in warnings))
         with self.assertRaises(StorageError):
             self.store.restore_profile_backup("missing")
+
+    def test_backup_integrity_check_detects_tampering(self):
+        profile = ProfileGenerator(rng=random.Random(10)).generate(lifetime=Lifetime.SAVED)
+        self.store.save_saved(profile)
+        backup = self.store.backup_saved(profile.profile_id, reason="edit")
+        self.assertTrue(backup.verified)
+        path = backup.path
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        self.assertIn("profile_sha256", raw)
+        raw["profile"]["name"] = "Tampered name"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        self.assertEqual(self.store.list_profile_backups(), [])
+        self.assertTrue(any("integrity" in warning.lower() for warning in self.store.take_warnings()))
+        report = self.store.verify_profile_backups()
+        self.assertEqual(report.failed, 1)
+        self.assertEqual(report.verified, 0)
+        with self.assertRaises(StorageError):
+            self.store.restore_profile_backup(backup.backup_id)
+
+    def test_legacy_backup_without_checksum_is_readable_but_unverified(self):
+        profile = ProfileGenerator(rng=random.Random(11)).generate(lifetime=Lifetime.SAVED)
+        self.store.save_saved(profile)
+        self.store.delete_saved(profile.profile_id)
+        backup_id = "20260101T000000000000-aaaaaaaa"
+        payload = {
+            "schema_version": 1,
+            "backup_id": backup_id,
+            "created_at": "2026-01-01T00:00:00Z",
+            "reason": "delete",
+            "profile_id": profile.profile_id,
+            "profile": profile.to_dict(),
+        }
+        path = self.store.profile_backups_dir / f"{backup_id}.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        records = self.store.list_profile_backups()
+        self.assertEqual(len(records), 1)
+        self.assertFalse(records[0].verified)
+        report = self.store.verify_profile_backups()
+        self.assertEqual((report.verified, report.legacy, report.failed), (0, 1, 0))
+        restored = self.store.restore_profile_backup(backup_id)
+        self.assertEqual(restored, profile)
+
+    def test_backup_retention_by_count_age_and_size(self):
+        profile = ProfileGenerator(rng=random.Random(12)).generate(lifetime=Lifetime.SAVED)
+        self.store.save_saved(profile)
+        ids = [self.store.backup_saved(profile.profile_id, reason="edit").backup_id for _ in range(3)]
+        self.assertEqual(len(self.store.list_profile_backups()), 3)
+        self.store.update_backup_policy(BackupPolicy(max_age_days=30, max_backups=2, max_total_mb=200))
+        removed = self.store.prune_profile_backups()
+        self.assertEqual(removed, 1)
+        records = self.store.list_profile_backups()
+        self.assertEqual(len(records), 2)
+        self.assertEqual(records[0].backup_id, ids[-1])
+        self.assertEqual(records[1].backup_id, ids[-2])
+
+        # Age expiry removes the older backup but always keeps the newest.
+        records = self.store.list_profile_backups()
+        oldest_path = records[1].path
+        raw = json.loads(oldest_path.read_text(encoding="utf-8"))
+        raw["created_at"] = "2020-01-01T00:00:00Z"
+        oldest_path.write_text(json.dumps(raw), encoding="utf-8")
+        self.assertEqual(self.store.prune_profile_backups(BackupPolicy(max_age_days=30)), 1)
+        self.assertEqual(len(self.store.list_profile_backups()), 1)
+        self.assertEqual(self.store.prune_profile_backups(BackupPolicy(max_age_days=0.000001)), 0)
+
+        # Size limit keeps only the newest backup when the limit is very small.
+        self.store.backup_saved(profile.profile_id, reason="edit")
+        self.assertEqual(len(self.store.list_profile_backups()), 2)
+        removed = self.store.prune_profile_backups(
+            BackupPolicy(max_backups=0, max_age_days=0, max_total_mb=0.0001)
+        )
+        self.assertEqual(removed, 1)
+        self.assertEqual(len(self.store.list_profile_backups()), 1)
+
+    def test_automatic_prune_after_edit_backup(self):
+        profile = ProfileGenerator(rng=random.Random(13)).generate(lifetime=Lifetime.SAVED)
+        self.store.save_saved(profile)
+        self.store.update_backup_policy(BackupPolicy(max_backups=2, max_age_days=30, max_total_mb=200))
+        for _ in range(4):
+            self.store.backup_saved(profile.profile_id, reason="edit")
+        records = self.store.list_profile_backups()
+        self.assertEqual(len(records), 2)
+
+    def test_delete_selected_backup_removes_only_that_file(self):
+        profile = ProfileGenerator(rng=random.Random(14)).generate(lifetime=Lifetime.SAVED)
+        self.store.save_saved(profile)
+        first = self.store.backup_saved(profile.profile_id, reason="edit")
+        second = self.store.backup_saved(profile.profile_id, reason="edit")
+        self.assertNotEqual(first.backup_id, second.backup_id)
+        self.assertTrue(self.store.delete_profile_backup(first.backup_id))
+        self.assertFalse(self.store.delete_profile_backup(first.backup_id))
+        records = self.store.list_profile_backups()
+        self.assertEqual([record.backup_id for record in records], [second.backup_id])
+
+    def test_settings_file_loads_custom_paths_and_rejects_bad_values(self):
+        custom = Path(self._temp.name) / "Games" / "Rust"
+        custom.mkdir(parents=True, exist_ok=True)
+        settings_file = self.data_dir / "settings.json"
+        settings_file.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "backups": {"max_age_days": -5, "max_backups": "many", "max_total_mb": 64},
+                    "custom_game_paths": {"rust": [str(custom), "relative/path"], "robrun": []},
+                }
+            ),
+            encoding="utf-8",
+        )
+        store = ProfileStore(self.data_dir)
+        self.assertEqual(store.backup_policy.max_age_days, 30.0)
+        self.assertEqual(store.backup_policy.max_backups, 100)
+        self.assertEqual(store.backup_policy.max_total_mb, 64.0)
+        self.assertEqual(store.settings.custom_rust_paths, (custom,))
+        warnings = store.take_warnings()
+        self.assertTrue(any("max_age_days" in warning for warning in warnings))
+        self.assertTrue(any("not absolute" in warning for warning in warnings))
 
     def test_instance_lock_blocks_a_second_holder(self):
         first = InstanceLock(self.data_dir / ".instance.lock")

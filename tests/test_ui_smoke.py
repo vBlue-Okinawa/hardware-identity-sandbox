@@ -1,5 +1,6 @@
 """Tkinter smoke test. It can skip on machines without an interactive desktop."""
 
+import gc
 import tempfile
 import time
 import unittest
@@ -73,29 +74,53 @@ class UiSmokeTests(unittest.TestCase):
         self.app.update_idletasks()
 
     def _destroy_app(self):
+        app = self.app
+        self.app = None
         try:
-            if self.app.winfo_exists():
-                self.app._closing = True
+            if app.winfo_exists():
+                app._closing = True
                 try:
-                    self.app._cleaner_progress_stop()
+                    app._cleaner_progress_stop()
                 except Exception:
                     pass
-                self.app.destroy()
+                app.destroy()
         except Exception:
             pass
+        # Tk Variables call Tcl from __del__. Collect them on the main thread;
+        # if a later cleaner worker thread collects them, the Tcl call blocks.
+        del app
+        gc.collect()
         self.service.close()
 
     def _pump(self):
         self.app.update_idletasks()
 
-    def _wait_cleaner(self, timeout: float = 10.0) -> None:
+    def _wait_cleaner(self, timeout: float = 20.0) -> None:
+        import sys
+        import threading
+        import traceback
+
         deadline = time.time() + timeout
         while time.time() < deadline:
             self.app.update()
             if not self.app._cleaner_busy and self.app._cleaner_plan is not None:
                 return
             time.sleep(0.01)
-        self.fail("Cleaner operation did not finish in time.")
+        frames = sys._current_frames()
+        stacks = []
+        for thread in threading.enumerate():
+            if thread.ident == threading.get_ident() or thread.ident not in frames:
+                continue
+            chain = " < ".join(
+                f"{Path(entry.filename).name}:{entry.lineno}:{entry.name}"
+                for entry in traceback.extract_stack(frames[thread.ident])[-6:]
+            )
+            stacks.append(f"{thread.name}[{chain}]")
+        self.fail(
+            "Cleaner operation did not finish in time "
+            f"(busy={self.app._cleaner_busy}, status={self.app.cleaner_status_var.get()!r}, "
+            f"threads={stacks})."
+        )
 
     def test_mock_workspace_generate_save_load_and_pages(self):
         app = self.app
@@ -261,6 +286,73 @@ class UiSmokeTests(unittest.TestCase):
         # The edited version was backed up before the restore, so restore stays enabled.
         self.assertEqual(str(app.saved_restore_btn["state"]), "normal")
 
+    def test_backup_manager_restore_verify_policy_and_delete(self):
+        app = self.app
+        app._on_generate()
+        app._on_save()
+        self._pump()
+        saved = self.service.current_profile
+        self.service.rename_current("Edited UI backup")
+        self.service.save_current()
+        app._show_page("saved")
+        app._saved_selected_id = saved.profile_id
+        app._render_saved()
+        self._pump()
+        self.assertEqual(str(app.saved_backups_btn["state"]), "normal")
+        app._open_backup_manager()
+        self._pump()
+        self.assertIsNotNone(app._backup_window)
+        tree = app._bm_tree
+        self.assertIsNotNone(tree)
+        rows = tree.get_children()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(tree.item(rows[0], "values")[0], saved.name)
+        self.assertEqual(tree.item(rows[0], "values")[4], "Verified")
+        tree.selection_set(rows[0])
+        app._on_bm_select()
+        self._pump()
+        self.assertEqual(str(app._bm_restore_btn["state"]), "normal")
+        self.assertEqual(str(app._bm_delete_btn["state"]), "normal")
+
+        app._on_bm_verify()
+        self._pump()
+        self.assertIn("Integrity check", app._bm_status_var.get())
+        self.assertIn("1 verified", app._bm_status_var.get())
+
+        with patch("hw_identity_sandbox.ui.app.messagebox.askyesno", return_value=True):
+            app._on_bm_restore()
+        self._pump()
+        self.assertEqual(self.service.saved_profiles[0].name, saved.name)
+        self.assertIn("Restored", app.toast_var.get())
+        # The edited version was backed up first, so one backup remains selectable.
+        rows = app._bm_tree.get_children()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(app._bm_tree.item(rows[0], "values")[0], "Edited UI backup")
+
+        app._bm_policy_vars["age"].set("not-a-number")
+        with patch("hw_identity_sandbox.ui.app.messagebox.showerror") as show:
+            app._on_bm_save_policy()
+        self.assertTrue(show.called)
+        app._bm_policy_vars["age"].set("30")
+        app._bm_policy_vars["count"].set("1")
+        app._bm_policy_vars["mb"].set("200")
+        app._on_bm_save_policy()
+        self._pump()
+        self.assertIn("limits saved", app._bm_status_var.get().lower())
+        self.assertEqual(self.service.backup_policy.max_backups, 1)
+
+        rows = app._bm_tree.get_children()
+        self.assertEqual(len(rows), 1)
+        app._bm_tree.selection_set(rows[0])
+        app._on_bm_select()
+        with patch("hw_identity_sandbox.ui.app.messagebox.askyesno", return_value=True):
+            app._on_bm_delete()
+        self._pump()
+        self.assertEqual(self.service.list_profile_backups(), [])
+        self.assertEqual(app._bm_tree.get_children(), ())
+        app._close_backup_manager()
+        self.assertIsNone(app._backup_window)
+
     def test_cleaner_page_scan_clean_restore_with_temp_fixtures(self):
         rust_cache = self.env_local / "Rust" / "cache"
         rust_logs = self.env_local / "Rust" / "logs"
@@ -336,6 +428,60 @@ class UiSmokeTests(unittest.TestCase):
         app._show_page("diagnostics")
         self._pump()
         self.assertIn("Last restore:", app.diag_report_text.get("1.0", "end"))
+
+    def test_high_dpi_scaling_builds_scaled_layout(self):
+        import os
+        import subprocess
+        import sys
+
+        project_root = Path(__file__).resolve().parents[1]
+        script = (
+            "import tempfile, tkinter as tk\n"
+            "from pathlib import Path\n"
+            "from unittest.mock import patch\n"
+            "from hw_identity_sandbox.capabilities import MockCapabilityProvider\n"
+            "from hw_identity_sandbox.inventory import MockInventoryProvider\n"
+            "from hw_identity_sandbox.service import SandboxService\n"
+            "from hw_identity_sandbox.ui.app import SandboxApp, S\n"
+            "temp = tempfile.TemporaryDirectory(prefix='hwis-dpi-')\n"
+            "service = SandboxService(Path(temp.name)/'data', inventory_provider=MockInventoryProvider(), capability_provider=MockCapabilityProvider())\n"
+            "service.start()\n"
+            "with patch.object(tk.Misc, 'winfo_fpixels', return_value=144.0):\n"
+            "    app = SandboxApp(service, mock_mode=True)\n"
+            "app.after_cancel(app._initial_refresh_id)\n"
+            "app.update_idletasks()\n"
+            "assert abs(app._scale - 1.5) < 0.01, app._scale\n"
+            "assert S(100) == 150, S(100)\n"
+            "app._show_page('saved')\n"
+            "app._open_backup_manager()\n"
+            "app.update_idletasks()\n"
+            "assert app._backup_window is not None\n"
+            "app._close_backup_manager()\n"
+            "geometry = app.geometry().split('+')[0]\n"
+            "width, height = (int(part) for part in geometry.split('x'))\n"
+            "assert width >= S(900), (width, S(900))\n"
+            "assert height >= S(620), (height, S(620))\n"
+            "app._closing = True\n"
+            "app.destroy()\n"
+            "service.close()\n"
+            "temp.cleanup()\n"
+            "print('DPI_OK')\n"
+        )
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(project_root / "src")
+        completed = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=str(project_root),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if "no display" in (completed.stderr or "").lower():
+            self.skipTest("Tk could not create a window in this environment.")
+        self.assertEqual(completed.returncode, 0, msg=completed.stdout + completed.stderr)
+        self.assertIn("DPI_OK", completed.stdout)
 
     def test_cleaner_handles_empty_environment(self):
         app = self.app

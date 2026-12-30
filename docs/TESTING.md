@@ -1,6 +1,6 @@
 # Testing
 
-Version 1.2.0, 2026-12-29. All automated tests use mock hardware data, mock host facts, temporary game-folder fixtures or parser-only PowerShell checks. They do not change hardware identifiers, firmware, TPM state, Windows features or real game installations.
+Version 1.3.0, 2026-12-30. All automated tests use mock hardware data, mock host facts, temporary game-folder fixtures or parser-only PowerShell checks. They do not change hardware identifiers, firmware, TPM state, Windows features or real game installations.
 
 ## Commands
 
@@ -41,14 +41,14 @@ Remove `.verify-data` afterwards. The app never requires admin rights for these 
 | File | Tests | Focus |
 |---|---|---|
 | `tests/test_models_generator.py` | 12 | Profile validity, format rules, randomness/seed repeatability, forbidden physical values, collision exhaustion, names, dict round trip, bad data rejection, duplicate detection. |
-| `tests/test_store_session.py` | 14 | Session open/close, temp expiry on new session, saved persistence, corrupt profile/session quarantine, atomic storage behavior through the public API, instance lock, saved-profile backup edit/delete restore round trips, malformed/missing backup safety. |
-| `tests/test_inventory_capabilities.py` | 16 | Mock CIM payload normalization, placeholder filtering, MAC selection, provider error snapshots, PowerShell argument shape, timeout/missing/parse failures, capability mapping (Pro/Home/unknown), vTPM readiness (running+cmdlets ready, stopped service, missing cmdlets, unchecked cmdlets), fallback, mock providers. |
-| `tests/test_compatibility_provisioning.py` | 21 | PASS/WARN/FAIL/INFO outcomes, collision failure, missing inventory, non-Windows host, pending host info, stopped Hyper-V service and missing cmdlets warnings; manifest scope, script ASCII/content/comment hardening, internal-switch guard, disabled vTPM, invalid profile export refusal, bundle overwrite refusal, partial-export rollback, PowerShell parser check (two tests). |
-| `tests/test_service.py` | 29 | Environment lifecycle, temp expiry on restart/shutdown/close/stale session, physical-forbidden generation input, single temp draft, rename/save/edit/TPM toggle/load/reset/delete, export, diagnostics redaction, instance lock through the service, mock-ready host, CLI `--diagnostics` and `--report-out`, automatic backup before edit/delete, restore chains, backup failure blocks changes. |
-| `tests/test_cleaner.py` | 25 | Detection (Steam default/custom library, registry Robrun, ROB RUN variant, host-verified `Rob Run` install with `LocalLow\Kefir\ROB RUN` logs), allow-list accuracy, protected files, permission failures, tampered root/path/rule/allow-list, backup/restore byte round trip, restore conflicts, manifest path checks and malformed manifests, interrupted-cleanup rollback before preview and conflict handling, sandbox temp/saved/leftover handling, 900-file performance guard, failed load/generate/restart regressions. |
-| `tests/test_ui_smoke.py` | 8 | Real Tk window with mock providers and temp folder: all pages, generate, save, TPM toggle, environment stop/start, reset, load, delete, Saved-page backup restore, Cleaner preview/toggle/clean/restore/empty state, diagnostics cleaner section, close confirmation, GUI startup failure paths. Skips if Tk cannot create a window. |
+| `tests/test_store_session.py` | 20 | Session open/close, temp expiry on new session, saved persistence, corrupt profile/session quarantine, atomic storage behavior through the public API, instance lock, saved-profile backup edit/delete restore round trips, malformed/missing backup safety, checksum creation and mismatch rejection, legacy backups, retention limits, selected restore and delete, backup policy validation/persistence, settings parsing. |
+| `tests/test_inventory_capabilities.py` | 19 | Mock CIM payload normalization, placeholder filtering, MAC selection, provider error snapshots, PowerShell argument shape, timeout/missing/parse failures, capability mapping (Pro/Home/unknown), vTPM readiness (running + 10 cmdlets ready, stopped service, missing cmdlets, unchecked cmdlets, old Windows build, firmware virtualization/SLAT), readiness reason text, fallback, mock providers. |
+| `tests/test_compatibility_provisioning.py` | 23 | PASS/WARN/FAIL/INFO outcomes, collision failure, missing inventory, non-Windows host, pending host info, stopped Hyper-V service, missing cmdlets, old Windows build and CPU virtualization/SLAT warnings; manifest scope, script ASCII/content/comment hardening, internal-switch guard, 10-cmdlet preflight, disabled vTPM, invalid profile export refusal, bundle overwrite refusal, partial-export rollback, PowerShell parser check (two tests). |
+| `tests/test_service.py` | 32 | Environment lifecycle, temp expiry on restart/shutdown/close/stale session, physical-forbidden generation input, single temp draft, saved-value collision avoidance, rename/save/edit/TPM toggle/load/reset/delete, invalid delete ID validation, export, diagnostics redaction and backup/vTPM detail, instance lock through the service, startup recovery notes, mock-ready host, CLI `--diagnostics` and `--report-out`, automatic backup before edit/delete, restore chains, backup failure blocks changes, policy update/prune/verify/delete APIs, selected restore. |
+| `tests/test_cleaner.py` | 31 | Detection (Steam default/custom library, Steam registry roots, custom settings paths, registry Robrun, ROB RUN variant, host-verified `Rob Run` install with `LocalLow\Kefir\ROB RUN` logs, Rust root logs and `temp` media cache), allow-list accuracy, protected files, permission failures, tampered root/path/rule/allow-list, backup/restore byte round trip and size-mismatch rejection, flat backup layout, restore conflicts, manifest path checks and malformed manifests, interrupted-cleanup rollback before preview and conflict handling, backup pruning limits, sandbox temp/saved/leftover handling, 900-file performance guard, failed load/generate/restart regressions. |
+| `tests/test_ui_smoke.py` | 10 | Real Tk window with mock providers and temp folder: all pages, generate, save, TPM toggle, environment stop/start, reset, load, delete, Saved-page backup restore, Backups manager (list, select, restore, verify, policy validation/save, delete, close), Cleaner preview/toggle/clean/restore/empty state, diagnostics cleaner section, close confirmation, GUI startup failure paths; isolated high-DPI layout subprocess. Skips if Tk cannot create a window. |
 
-Total: **125 tests**.
+Total: **147 tests**.
 
 Helper: `tests/helpers.py` supplies `TempServiceCase`, which creates a `TemporaryDirectory` and registers `service.close()` cleanups. Cleanups run newest-first, so services close and release log files before the temp folder is removed.
 
@@ -63,35 +63,28 @@ Helper: `tests/helpers.py` supplies `TempServiceCase`, which creates a `Temporar
 
 ## Latest automated results
 
-Run on 2026-12-29 on Windows 11 Home (build 26300), Python 3.12.10, from Git Bash:
+Run on 2026-12-30 on Windows 11 Home (build 26300), Python 3.12.10, from Git Bash:
 
 ```text
 PYTHONPATH=src .venv/Scripts/python.exe -m unittest discover -s tests
-......................................................................................................................
 ----------------------------------------------------------------------
-Ran 125 tests in 5.363s
+Ran 147 tests in about 7-9s
 
 OK
 ```
 
-`scripts\build.ps1` ran the same 125 tests before the 1.2.0 PyInstaller build:
+The full suite passed 12 consecutive runs after the Tk cleanup fix. `scripts\build.ps1` ran the same 147 tests before the final 1.3.0 PyInstaller build (see `docs/QA_REPORT.md` for the recorded build output).
 
-```text
-Ran 125 tests in 5.403s
-OK
-Build complete: ...\dist\HWIdentitySandbox.exe (10.8 MB)
-```
-
-Additional checks on 2026-12-29:
+Additional checks on 2026-12-30:
 
 - `ruff check src tests scripts/benchmark.py --select F,E9`: all checks passed.
-- `python scripts/benchmark.py`: results recorded in `docs/benchmark-results.json` (4,001 files; GUI and headless packaged app measured from the PyInstaller child process). These timings were measured on the 1.1.0 build; no timing-critical code changed in 1.1.1/1.1.2.
-- Built executable launched with temporary Cleaner fixture environment: Cleaner opened, scanned 5 fixture files, cleaned them with backup, refreshed preview to 0, restored all 5 files, disabled Restore, refreshed preview to 5. Window and UIA snapshots checked at 1280x860. This real-window review was on the 1.1.0 build; the final 1.1.1 executable was checked headless (`--version` = `Hardware Identity Sandbox 1.1.1`, diagnostics exit 0 with the `[Game Cleaner]` section).
-- Read-only Robrun layout check on the host (1.1.1): detection returned the Steam install `...\steamapps\common\Rob Run` and data folder `%USERPROFILE%\AppData\LocalLow\Kefir\ROB RUN`. A read-only scan returned one candidate: `Player.log` and `Player-prev.log` (2 files, 685,875 bytes). It listed no files in `settings`, `player_prefs`, `Media`, `Sentry`, the game install or other Robrun locations. No clean or restore was called.
-- Host readiness check on the real host (1.1.2): `WindowsCapabilityProvider` returned `hyperv_service=NotInstalled`, `vtpm_host_ready=False`, `hyperv_cmdlets_missing` = all 9 required Hyper-V cmdlets, `errors=0`. This confirms the updated read-only script parses and reports missing cmdlets safely on Windows Home.
-- Built executable headless diagnostic report (1.2.0): `--version` = `Hardware Identity Sandbox 1.2.0`; `--mock-inventory --diagnostics --report-out` returned exit 0 with `Build mode: frozen executable`, the `[Game Cleaner]` section, and `Saved-profile backups: 0` plus `Profile backup folder` in `[Storage]`. The executable is 11,277,338 bytes.
+- `python scripts/benchmark.py`: results recorded in `docs/benchmark-results.json` (4,001 files; GUI and headless packaged app measured from the PyInstaller child process).
+- Real read-only scan: Rust detected at `C:\Program Files (x86)\Steam\steamapps\common\Rust` from the uninstall entry; `output_log.txt` (34 KB) and `temp` downloaded media cache (101 files, 45.2 MB) were listed in fixture-env review. Robrun LocalLow logs: 2 files (669.8 KB). No real file was cleaned.
+- Host readiness on the real host: edition `Core`, Hyper-V `NotInstalled`, 9 of 10 required cmdlets missing (`New-SelfSignedCertificate` is present), `vtpm_host_ready=False`.
+- Built executable 1.3.0: `--version` returns `Hardware Identity Sandbox 1.3.0`; headless `--mock-inventory --diagnostics --report-out` exits 0 with `Build mode: frozen executable`, backup policy/storage/integrity lines, Cleaner policy/custom-path lines and vTPM readiness detail. Size 10.56 MB (10,568,000 bytes class; see final build output).
+- Real-window review of the built executable: Backups manager list, selection, **Verify all** (`4 verified, 0 legacy, 0 failed`), retention fields and status line; Cleaner fixture clean/restore (2 files, 3.0 KB) and backup removal; Saved profiles, Compatibility and Diagnostics pages; clean close. The dialog height was fixed after the first review clipped the status line.
 
-Performance summary (median of 3 packaged runs; details in `docs/QA_REPORT.md`): scan 914 ms, clean + backup 1,740 ms, restore 1,850 ms for 4,001 files; GUI window ready 664 ms; GUI peak working set 47.1 MB; headless diagnostics 875 ms and 36.4 MB; executable 10.75 MB. Revo Uninstaller was not available for comparison.
+Performance summary (median of 3 packaged runs; details in `docs/benchmark-results.json`): scan 933.8 ms, clean + backup 1,500.8 ms, restore 1,543.3 ms for 4,001 files; scan allocation peak 0.41 MB; GUI window ready 670.9 ms; GUI peak working set 47.2 MB; headless diagnostics 961.8 ms and 36.5 MB; executable 10.56 MB. Revo Uninstaller was not available for comparison.
 
 ## Real read-only provider check
 
@@ -105,7 +98,7 @@ Observed on the development computer:
 
 - Physical inventory source: Windows CIM/WMI (read-only), health `partial`.
 - Rows: 11 total, 9 available, 2 unavailable. Provider error: `Win32_Tpm: Access denied` (expected for a non-elevated TPM query).
-- Host: Microsoft Windows 11 Home, build 26300, 64-bit; edition ID `Core`; PowerShell available; no admin; `vmms` not installed; all 9 required Hyper-V cmdlets missing; `vtpm_host_ready=False`; hypervisor present.
+- Host: Microsoft Windows 11 Home, build 26300, 64-bit; edition ID `Core`; PowerShell available; no admin; `vmms` not installed; 9 of 10 required cmdlets missing (`New-SelfSignedCertificate` is present); `vtpm_host_ready=False`; hypervisor present.
 - Compatibility: PASS 2, WARN 1, FAIL 0, INFO 2. The warning correctly says this edition does not include Hyper-V and vTPM export needs Pro, Enterprise, Education or Server.
 - Raw identifier values did not appear in stdout, the report, or the log. Logs contain only counts, states and availability.
 
@@ -124,7 +117,8 @@ Reviewed in the real window (screenshots in `docs/screenshots/`):
 1. Startup with mock data: title "Hardware Identity Sandbox - Mock data"; mock physical rows fit; Save/Reset/Export disabled with no profile; TPM check disabled.
 2. Generate profile: eight simulated rows, temporary lifetime label, TPM plan text, Save/Reset/Export enabled, toast message.
 3. Save profile: lifetime changes to "Saved profile | persists across restarts"; Save disabled; toast confirms the profile name.
-4. Saved profiles page: library row, selected details with values and vTPM plan, scrollbar, Load/Export/Delete enabled. After a saved edit or delete, the count label includes backups and **Restore last backup** is enabled; restoring puts the previous version back and keeps a backup of the replaced version. These 1.2.0 controls were exercised in the Tk UI smoke test but were not visually reviewed in the built window.
+4. Saved profiles page: library row, selected details with values and vTPM plan, scrollbar, Load/Export/Delete enabled. After a saved edit or delete, the count label includes backups and **Restore last backup** is enabled; restoring puts the previous version back and keeps a backup of the replaced version.
+   - **1.3.0:** **Backups...** opens the backup manager. The first review found the bottom status line clipped; the dialog height was increased to 900x660. The rebuilt executable showed all four fixture backups, size and **Verified** state, a visible status line (`4 backup(s), 4.2 KB. Limits: age 30 day(s), count 100, total 200 MB.`), retention fields, **Save limits**, **Remove expired now**, and **Verify all** (`Integrity check: 4 verified, 0 legacy, 0 failed (4.2 KB).`). Selecting a row enabled **Restore selected** and **Delete selected**. The window closed normally.
 5. Compatibility page: summary strip "Works with limits", counts PASS 4 / WARN 2 / FAIL 0 / INFO 2, vTPM callout "HYPER-V NOT READY", check rows; selecting a row shows its full detail in the footer.
 6. Diagnostics page: report and activity log have visible scrollbars; report shows `Build mode: frozen executable`, mock host, 1 saved profile; activity log lists startup, inventory/capability refresh, generation and save.
 7. Clean close: log recorded "Test environment shut down (application close). 0 temporary profile(s) expired." and "Service stopped."
@@ -132,15 +126,16 @@ Reviewed in the real window (screenshots in `docs/screenshots/`):
 
 ## Not verified yet
 
-- Actual Hyper-V VM creation, static MAC assignment inside a running guest, vTPM enablement, and PFX-based key protector recovery. The development machine is Windows 11 Home without Hyper-V. Only PowerShell syntax parsing of the generated script was tested. See [HYPERV_VTPM.md](HYPERV_VTPM.md).
-- Cleaner against real Rust or Robrun installations. All destructive tests used temporary fixture folders. No real game file was targeted.
+- Actual Hyper-V VM creation, static MAC assignment inside a running guest, vTPM enablement, and PFX-based key protector recovery. The development machine is Windows 11 Home without Hyper-V. Only PowerShell syntax parsing and the 10-cmdlet preflight check were tested. See [HYPERV_VTPM.md](HYPERV_VTPM.md).
+- Cleaner against real Rust or Robrun installations. All destructive tests used temporary fixture folders. The real host scan listed Rust root `output_log.txt` and `temp` media cache plus Robrun LocalLow logs; the fixture review unchecked Rust before cleaning, so only fixture files were removed and restored.
 - Revo Uninstaller comparison: Revo was not installed, so no side-by-side measurements or manual-click counts were taken.
-- Robrun's vendor-specific folder layout beyond the verified `Rob Run` Steam install and `LocalLow\Kefir\ROB RUN` logs; other stores or versions are unverified.
-- Real TPM data with elevation. The non-elevated query returned access denied, which is handled as partial inventory.
-- DPI scaling above 100%. The UI uses scale-aware sizing; the visual review was at 1280x860 window size on a 100% display.
-- Windows 10, Windows Server, ARM64, and non-English Windows display languages.
+- Robrun and Rust layout beyond the verified `Rob Run` install, `LocalLow\Kefir\ROB RUN` logs and one Rust Steam install; other stores, versions or custom launchers are unverified. Use `custom_game_paths` in `settings.json` after a read-only check.
+- Real TPM data with elevation, administrator versus non-administrator runs beyond the information-only flag, and Windows 10 or Pro/Enterprise hosts.
+- DPI scaling above 100% by eye. The layout calculation is tested at 150% in a subprocess, but the visual review was at 1280x860 on a 100% display.
+- Windows Server, ARM64, and non-English Windows display languages.
 - Multiple simultaneous GUI instances on different data folders. Service-level tests cover separate folders and the same-folder lock.
 - Code signing and SmartScreen behaviour on another computer.
+- Full resumption of an interrupted editing session. Startup recovery expires stale temporary profiles and reports notes; it does not resume a session.
 
 ## Manual checklist for a Hyper-V-capable host
 

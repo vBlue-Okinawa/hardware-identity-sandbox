@@ -293,6 +293,44 @@ class ServiceProfileTests(TempServiceCase):
         self.assertEqual(self.service.current_profile.name, "Edited")
         self.assertTrue(self.service.has_unsaved_changes)
 
+    def test_backup_policy_verify_delete_and_diagnostics(self):
+        self.service.save_current()
+        self.service.rename_current("Edit one")
+        self.service.save_current()
+        self.service.rename_current("Edit two")
+        self.service.save_current()
+        self.assertEqual(len(self.service.list_profile_backups()), 2)
+        removed = self.service.update_backup_policy(max_age_days=30, max_backups=1, max_total_mb=200)
+        self.assertEqual(removed, 1)
+        backups = self.service.list_profile_backups()
+        self.assertEqual(len(backups), 1)
+        report = self.service.verify_profile_backups()
+        self.assertEqual((report.verified, report.legacy, report.failed), (1, 0, 0))
+        self.assertGreater(report.total_bytes, 0)
+        self.assertEqual(self.service.prune_profile_backups(), 0)
+        self.assertTrue(self.service.delete_profile_backup(backups[0].backup_id))
+        self.assertFalse(self.service.delete_profile_backup(backups[0].backup_id))
+        self.assertEqual(self.service.list_profile_backups(), [])
+        with self.assertRaises(ValidationError):
+            self.service.update_backup_policy(max_age_days=-1, max_backups=1, max_total_mb=10)
+        with self.assertRaises(ValidationError):
+            self.service.update_backup_policy(max_age_days=1, max_backups=1.5, max_total_mb=10)
+        text = self.service.diagnostics_report()
+        self.assertIn("Profile backup policy:", text)
+        self.assertIn("Profile backup storage:", text)
+        self.assertIn("vTPM readiness detail:", text)
+
+    def test_delete_saved_invalid_id_raises_validation_error(self):
+        with self.assertRaises(ValidationError):
+            self.service.delete_saved("not-a-uuid")
+
+    def test_generate_avoids_values_from_saved_profiles(self):
+        saved = self.service.save_current()
+        saved_values = {normalize_identifier(value) for _label, value in simulated_values(saved)}
+        generated = self.service.generate_profile()
+        for _label, value in simulated_values(generated):
+            self.assertNotIn(normalize_identifier(value), saved_values)
+
     def test_unsaved_edits_do_not_overwrite_library_until_save(self):
         saved = self.service.save_current()
         self.service.rename_current("Draft title")
@@ -332,7 +370,12 @@ class ServiceProfileTests(TempServiceCase):
         self.assertNotIn(saved.board_serial, report)
         self.assertNotIn(saved.smbios_uuid, report)
         target = self.service.save_diagnostics_report(folder / "diag.txt")
-        self.assertEqual(target.read_text(encoding="utf-8"), report)
+        saved_text = target.read_text(encoding="utf-8")
+
+        def without_generated_line(text: str) -> list[str]:
+            return [line for line in text.splitlines() if not line.startswith("Generated (UTC):")]
+
+        self.assertEqual(without_generated_line(saved_text), without_generated_line(report))
 
     def test_compatibility_checks_ready_on_mock_running_host(self):
         self.service.close()

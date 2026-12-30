@@ -15,6 +15,7 @@ from .capabilities import (
     HostCapabilities,
     MockCapabilityProvider,
     WindowsCapabilityProvider,
+    vtpm_readiness_reason,
 )
 from .compatibility import CheckResult, build_compatibility_report, overall_status, summarize_checks
 from .diagnostics import close_logging, configure_logging, shorten_session_id
@@ -33,16 +34,27 @@ from .inventory import (
     WindowsInventoryProvider,
     unavailable_snapshot,
 )
+from .cleaner.models import format_bytes
 from .models import (
     HardwareProfile,
     Lifetime,
     clean_name,
+    simulated_values,
     utc_now,
     validate_name,
     validate_profile,
 )
 from .provisioning import export_bundle
-from .store import InstanceLock, ProfileBackupRecord, ProfileStore, SessionOpenResult, SessionState, atomic_write_text
+from .settings import BackupPolicy
+from .store import (
+    BackupIntegrityReport,
+    InstanceLock,
+    ProfileBackupRecord,
+    ProfileStore,
+    SessionOpenResult,
+    SessionState,
+    atomic_write_text,
+)
 
 
 class SandboxService:
@@ -80,6 +92,8 @@ class SandboxService:
         self.capabilities: HostCapabilities | None = None
         self.cleaner = None  # Optional CleanerService, attached by the GUI or tests.
         self._logging_closed = False
+        self.startup_discarded = 0
+        self.startup_notes: list[str] = []
 
     # ------------------------------------------------------------------ helpers
     def _drain_store_warnings(self) -> None:
@@ -176,6 +190,12 @@ class SandboxService:
             except Exception:
                 self._instance_lock.release()
                 raise
+            self.startup_discarded = result.discarded
+            self.startup_notes = list(result.warnings)
+            if result.discarded:
+                self.startup_notes.append(
+                    f"{result.discarded} temporary profile(s) from a previous run expired at startup."
+                )
             self.logger.info(
                 "%s %s started. Test environment active (session %s).",
                 APP_NAME,
@@ -187,6 +207,8 @@ class SandboxService:
                     "%d temporary profile(s) from a previous run expired at startup.",
                     result.discarded,
                 )
+            for warning in result.warnings:
+                self.logger.warning("Session recovery: %s", warning)
             return result
 
     def close(self) -> None:
@@ -265,7 +287,10 @@ class SandboxService:
         """Create a new temporary profile and make it current."""
         with self._lock:
             self._require_active()
-            forbidden = self.inventory.usable_values if self.inventory is not None else []
+            forbidden = list(self.inventory.usable_values if self.inventory is not None else [])
+            # Keep new simulated values distinct from existing saved profiles too.
+            for saved_profile in self.saved_profiles:
+                forbidden.extend(value for _label, value in simulated_values(saved_profile))
             # Generate first. If generation or the session write fails, the old draft stays intact.
             profile = self.generator.generate(
                 lifetime=Lifetime.TEMPORARY,
@@ -440,7 +465,10 @@ class SandboxService:
         """Delete a durable profile from the library."""
         with self._lock:
             self._require_started()
-            canonical = str(uuid.UUID(str(profile_id)))
+            try:
+                canonical = str(uuid.UUID(str(profile_id)))
+            except (ValueError, AttributeError, TypeError) as exc:
+                raise ValidationError("Saved profile ID is not valid.") from exc
             backup = self.store.backup_saved(canonical, reason="delete")
             deleted = self.store.delete_saved(canonical)
             self._drain_store_warnings()
@@ -467,6 +495,82 @@ class SandboxService:
             backups = self.store.list_profile_backups()
             self._drain_store_warnings()
             return backups
+
+    @property
+    def backup_policy(self) -> BackupPolicy:
+        return self.store.backup_policy
+
+    def update_backup_policy(
+        self,
+        *,
+        max_age_days: float,
+        max_backups: int,
+        max_total_mb: float,
+    ) -> int:
+        """Change backup retention limits, save them, and prune expired backups."""
+        try:
+            policy = BackupPolicy(
+                max_age_days=float(max_age_days),
+                max_backups=int(max_backups),
+                max_total_mb=float(max_total_mb),
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValidationError(
+                "Backup settings must be zero or positive numbers. 0 means no limit for that setting."
+            ) from exc
+        if int(max_backups) != max_backups:
+            raise ValidationError("Maximum backup count must be a whole number.")
+        with self._lock:
+            self._require_started()
+            try:
+                self.store.update_backup_policy(policy)
+            except SandboxError:
+                self._drain_store_warnings()
+                raise
+            removed = self.store.prune_profile_backups()
+            self._drain_store_warnings()
+            self.logger.info(
+                "Backup policy updated: max_age_days=%s, max_backups=%s, max_total_mb=%s. Removed %d expired backup(s).",
+                policy.max_age_days,
+                policy.max_backups,
+                policy.max_total_mb,
+                removed,
+            )
+            return removed
+
+    def prune_profile_backups(self) -> int:
+        """Apply the active retention policy now. Returns the count removed."""
+        with self._lock:
+            self._require_started()
+            removed = self.store.prune_profile_backups()
+            self._drain_store_warnings()
+            if removed:
+                self.logger.info("Removed %d expired saved-profile backup(s).", removed)
+            return removed
+
+    def verify_profile_backups(self) -> BackupIntegrityReport:
+        """Check all saved-profile backups for checksum and format integrity."""
+        with self._lock:
+            self._require_started()
+            report = self.store.verify_profile_backups()
+            self._drain_store_warnings()
+            self.logger.info(
+                "Saved-profile backup integrity: %d verified, %d legacy, %d failed.",
+                report.verified,
+                report.legacy,
+                report.failed,
+            )
+            return report
+
+    def delete_profile_backup(self, backup_id: str) -> bool:
+        """Remove one saved-profile backup permanently."""
+        with self._lock:
+            self._require_started()
+            deleted = self.store.delete_profile_backup(backup_id)
+            self._drain_store_warnings()
+            if deleted:
+                self.logger.info("Deleted saved-profile backup %s.", backup_id)
+            return deleted
 
     def restore_profile_backup(self, backup_id: str | None = None) -> HardwareProfile:
         """Restore the newest saved-profile backup, or a selected one.
@@ -602,7 +706,13 @@ class SandboxService:
                     + (" (unsaved changes)" if self.current_dirty else "")
                 )
             profile_backups = self.store.list_profile_backups()
+            integrity = self.store.verify_profile_backups()
             self._drain_store_warnings()
+            policy = self.store.backup_policy
+
+            def limit_text(value: float, suffix: str) -> str:
+                return "unlimited" if value <= 0 else f"{value:g}{suffix}"
+
             lines.extend(
                 [
                     "",
@@ -611,6 +721,14 @@ class SandboxService:
                     f"Profile folder: {self.store.profiles_dir}",
                     f"Saved-profile backups: {len(profile_backups)}",
                     f"Profile backup folder: {self.store.profile_backups_dir}",
+                    "Profile backup policy: "
+                    f"age {limit_text(policy.max_age_days, ' day(s)')}, "
+                    f"count {limit_text(policy.max_backups, '')}, "
+                    f"size {limit_text(policy.max_total_mb, ' MB')}",
+                    f"Profile backup storage: {format_bytes(integrity.total_bytes)} "
+                    f"({integrity.verified} verified, {integrity.legacy} legacy, {integrity.failed} failed)",
+                    f"Startup session recovery: {self.startup_discarded} temporary profile(s) expired"
+                    + (f"; {len(self.startup_notes)} note(s)" if self.startup_notes else ""),
                     "",
                     "[Physical inventory]",
                 ]
@@ -657,6 +775,7 @@ class SandboxService:
                         f"Virtualization firmware enabled: {_tri(host.virtualization_firmware_enabled)}",
                         f"SLAT supported: {_tri(host.slat_supported)}",
                         f"vTPM plan can run on this host now: {'yes' if host.vtpm_host_ready else 'no'}",
+                        f"vTPM readiness detail: {vtpm_readiness_reason(host)}",
                         f"Provider errors: {len(host.errors)}",
                     ]
                 )

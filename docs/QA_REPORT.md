@@ -1,6 +1,6 @@
 # Development, Testing and Quality Report
 
-Version 1.2.0 (follow-up to the 1.1.0 report below), 2026-12-29. Development host: Windows 11 Home (build 26300), AMD64, Python 3.12.10. All automated tests used temporary directories and fixtures; no real game installation or personal file was cleaned.
+Version 1.3.0 (follow-up to the 1.2.0 report below), 2026-12-30. Development host: Windows 11 Home (build 26300), AMD64, Python 3.12.10. All automated tests used temporary directories and fixtures; no real game installation or personal file was cleaned. Sections 1-9 record the history of versions up to 1.2.0; section 10 records version 1.3.0.
 
 ## 1. Implemented functionality
 
@@ -152,3 +152,54 @@ Revo Uninstaller is not installed on this machine and no licensed copy was avail
 - Verification: full suite `Ran 125 tests in 5.363s` with `OK`; `ruff check src tests scripts/benchmark.py --select F,E9` passed.
 - Build 1.2.0: `scripts\build.ps1` ran all 125 tests and rebuilt `dist\HWIdentitySandbox.exe` (11,277,338 bytes, version 1.2.0, unsigned). `--version` returned `Hardware Identity Sandbox 1.2.0`. Headless `--mock-inventory --diagnostics --report-out` returned exit 0, reported version 1.2.0 with `Build mode: frozen executable`, and listed `Saved-profile backups: 0` and the `profile-backups` folder in `[Storage]`.
 - Limits: backups are plain JSON, not encrypted, and have no automatic retention limit. The UI restores only the newest backup; older backups can be selected through the service/store API. Reset on a saved profile still only clears the workspace and creates no backup. The 1.2.0 Saved-page controls were exercised by the Tk UI smoke test but were not visually reviewed in the built window.
+
+## 10. Backup management, cleaner accuracy and performance (1.3.0, 2026-12-30)
+
+### Implemented changes
+
+- **Settings:** `<data_dir>/settings.json` stores a shared `BackupPolicy(max_age_days=30, max_backups=100, max_total_mb=200)` and `custom_game_paths` for Rust and Robrun. `0` disables one limit; the newest backup is always kept. Missing files use defaults; invalid fields fall back per field with warnings. Writes are atomic.
+- **Saved-profile backups:** wrappers now include `profile_sha256`; restore rejects a checksum mismatch. Legacy 1.2.0 backups without a checksum remain readable and show as `Legacy` (`verified=False`). Records include `size_bytes` and `verified`. Backups prune after create and restore. Added verify, delete, prune and policy-update APIs at store and service level.
+- **Cleaner backups:** flat `files/<index:05d>-<basename>` layout (old nested layout is still parsed), microsecond transaction IDs, restore verifies backed-up file size against the manifest, fully restored transaction folders are removed, and backups prune under the shared policy after clean and restore.
+- **Backups manager UI:** **Backups...** on the Saved profiles page opens a 900x660 dialog with a backup table (profile, created, reason, size, integrity), Restore selected, Delete selected, Verify all, Close, retention fields, Save limits, Remove expired now and a status line. Selected actions require a selected row.
+- **Cleaner detection:** Rust reads Steam `SteamPath` (HKCU) and `HKLM\SOFTWARE\WOW6432Node\Valve\Steam\InstallPath`; `libraryfolders.vdf` is read from `steamapps` and `config`; uninstall locations are cleaned and quoted paths are handled. Custom paths come from `settings.json`. Case-folded de-duplication is retained.
+- **Cleaner rules:** added non-recursive host-verified rules for Rust install-root `output_log*.txt` and `<Rust install>\temp` media cache (`*.webm`, `*.png`, `*.jpg`, `*.jpeg`). Robrun LocalLow log rule is unchanged. Anti-cheat, config, save and credential exclusions remain.
+- **Scan/clean/restore optimisation:** scan stats each file once and keeps `(relative, size)` together, caches parent link checks and aggregates totals once. Clean uses the flat layout. Restore validates with a cached parent set. Allocation peak dropped from 0.89 MB to 0.41 MB.
+- **Hardware identity/vTPM:** 10 required cmdlets including `New-SelfSignedCertificate`; provisioning preflight checks all 10 and lists missing ones. Readiness now also needs Windows 10+ and checks firmware virtualization and SLAT (explicit `False` only). `vtpm_readiness_reason()` centralises the explanation and states that Windows Home has no supported Hyper-V alternative. Compatibility warns about old builds and disabled virtualization/SLAT. Diagnostics adds policy, storage, integrity, startup recovery and readiness detail; startup recovery notes show as a toast. Generation rejects collisions with saved-profile values; invalid delete IDs raise `ValidationError`.
+- **UI stability:** Backups dialog height fixed after visual review found the status line clipped. Cleaner queue handlers catch cosmetic-update exceptions so `_cleaner_busy` cannot stick. UI tests collect Tk objects on the main thread after destroy; this removed a real deadlock where a cleaner worker ran `tkinter.Variable.__del__` and blocked on a Tcl call.
+- **Packaging:** PyInstaller excludes unused standard-library modules and uses `optimize=1`; executable shrank from 10.75 MB to 10.56 MB. Version is 1.3.0 in code, PyInstaller resource and docs.
+
+### Tests
+
+- Full suite: **147 tests**, `OK` (about 7-9 s). The suite passed 12 consecutive runs after the Tk cleanup fix. `ruff check src tests scripts/benchmark.py --select F,E9` passed.
+- New tests cover: settings validation and custom paths, backup checksum/legacy/mismatch, retention by age/count/size with newest kept, policy update and immediate prune, selected restore/delete, verify report, Backups manager dialog; Steam registry roots, custom Rust/Robrun paths, Rust root logs and `temp` cache, protected files in those roots, size-mismatch restore, flat layout; 10-cmdlet readiness, old Windows build, firmware virtualization/SLAT, readiness reason; saved-value collision avoidance, invalid delete ID, diagnostics backup/readiness lines, startup recovery notes; isolated 150% DPI layout subprocess.
+
+### Built executable and visual review
+
+- `scripts\build.ps1` ran all 147 tests and built the 1.3.0 executable (10.56 MB, unsigned). `--version` returned `Hardware Identity Sandbox 1.3.0`. Headless `--mock-inventory --diagnostics --report-out` exited 0 with `Build mode: frozen executable`, backup policy/storage/integrity lines and vTPM readiness detail. The executable was launched from the build output with `--mock-inventory` and temporary data.
+- Real-window review at 1280x860, 100% scaling: Workspace, Saved profiles, Backups manager, Cleaner, Compatibility and Diagnostics pages. The first Backups review showed the bottom status line clipped; after the height fix the rebuilt executable showed the full status line and retention buttons, and **Verify all** reported `4 verified, 0 legacy, 0 failed`. Selecting a backup enabled Restore/Delete. The Cleaner fixture run unchecked Rust (the real uninstall entry was read-only detected), cleaned 2 fixture Robrun LocalLow log files (3.0 KB) with a backup, refreshed the preview to 0, restored the files and removed the backup. Diagnostics showed version 1.3.0 and the expected activity. The app closed cleanly.
+- Safety: no real game file was cleaned, moved or changed. The fixture review used overridden environment roots in a temporary data folder and unchecked Rust before cleaning. The real host read-only cleaner scan listed Rust root `output_log.txt` (34 KB) and `temp` media (101 files, 45.2 MB) plus Robrun LocalLow logs (2 files, 669.8 KB).
+- Real host readiness: edition `Core`, Hyper-V `NotInstalled`, 9 of 10 cmdlets missing (`New-SelfSignedCertificate` present), `vtpm_host_ready=False`.
+
+### Benchmark (median of 3 packaged runs; 4,001 fixture files)
+
+| Measurement | 1.2.0 baseline | 1.3.0 | Note |
+|---|---:|---:|---|
+| Executable size | 10.75 MB | 10.56 MB | smaller after spec excludes/optimize |
+| Cleaner scan | 914 ms | 933.8 ms | within run noise; allocation peak 0.41 MB (was 0.89 MB) |
+| Cleanup + backup | 1,740 ms | 1,500.8 ms | faster |
+| Restore | 1,850 ms | 1,543.3 ms | faster |
+| GUI window ready | 664 ms | 670.9 ms | within run noise |
+| GUI peak working set | 47.1 MB | 47.2 MB | unchanged |
+| Headless diagnostics | 875 ms / 36.4 MB | 961.8 ms / 36.5 MB | within run noise |
+
+Revo Uninstaller is not installed; no side-by-side comparison was measured. Numbers are machine-specific and include filesystem and security-scanner overhead.
+
+### Remaining limits in 1.3.0
+
+- Hyper-V provisioning script still not executed (Windows 11 Home host, no Hyper-V).
+- Windows 10, Pro/Enterprise, administrator versus non-administrator runs beyond the information flag, real elevated TPM reads, ARM64 and non-English Windows were not tested.
+- DPI above 100% was checked with a programmatic layout test, not by eye.
+- Rust and Robrun layouts were verified read-only on one host install each; other stores/versions remain unverified. Custom paths require editing `settings.json` (no folder picker).
+- Backups are plain JSON/plain files, not encrypted. Cleaner restore checks size, not a cryptographic checksum.
+- Session recovery expires stale temporary profiles and logs notes; it does not resume a session.
+- No Revo comparison. Executable unsigned.

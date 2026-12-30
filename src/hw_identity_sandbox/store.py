@@ -11,12 +11,14 @@ Layout under the data directory::
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +27,10 @@ from .models import (
     SCHEMA_VERSION,
     HardwareProfile,
     Lifetime,
+    parse_utc,
     utc_now,
 )
+from .settings import BackupPolicy, load_settings, save_settings
 
 _PROFILE_BACKUP_SCHEMA = 1
 _PROFILE_BACKUP_REASONS = frozenset({"edit", "delete", "restore"})
@@ -42,6 +46,29 @@ class ProfileBackupRecord:
     created_at: str
     reason: str
     path: Path
+    size_bytes: int = 0
+    verified: bool = True
+
+
+@dataclass(frozen=True)
+class BackupIntegrityReport:
+    """Result of checking every saved-profile backup file."""
+
+    verified: int
+    legacy: int
+    failed: int
+    total_bytes: int
+    issues: tuple[str, ...] = ()
+
+    @property
+    def total(self) -> int:
+        return self.verified + self.legacy + self.failed
+
+
+def _profile_checksum(profile_data: dict[str, Any]) -> str:
+    """Stable SHA-256 of a profile dict, used to detect backup tampering."""
+    canonical = json.dumps(profile_data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def atomic_write_text(path: Path, text: str) -> None:
@@ -219,6 +246,10 @@ class ProfileStore:
         except OSError as exc:
             raise StorageError(f"Could not create the data directory '{self.data_dir}': {exc}") from exc
         self.warnings: list[str] = []
+        self.settings, settings_warnings = load_settings(self.data_dir)
+        for warning in settings_warnings:
+            self._warn(warning)
+        self.backup_policy: BackupPolicy = self.settings.backup_policy
 
     # ------------------------------------------------------------------ warnings
     def take_warnings(self) -> list[str]:
@@ -402,25 +433,41 @@ class ProfileStore:
 
     # ------------------------------------------------------------------ saved-profile backups
     def backup_saved(self, profile_id: str, *, reason: str) -> ProfileBackupRecord | None:
-        """Copy the current saved profile into the backup folder before a change."""
+        """Copy the current saved profile into the backup folder before a change.
+
+        The backup stores a SHA-256 checksum of the profile data. After the
+        write, the configured retention policy is applied automatically.
+        """
         if reason not in _PROFILE_BACKUP_REASONS:
             raise ValueError(f"Unsupported profile backup reason: {reason!r}")
         path = self._profile_path(profile_id)
         if not path.exists():
             return None
         profile = self._load_saved_file(path)
-        created_at = utc_now()
-        backup_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:8]
+        now = datetime.now(timezone.utc)
+        created_at = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        stamp = now.strftime("%Y%m%dT%H%M%S") + f"{now.microsecond:06d}"
+        profile_data = profile.to_dict()
+        backup_id = f"{stamp}-{uuid.uuid4().hex[:8]}"
+        backup_path = self.profile_backups_dir / f"{backup_id}.json"
+        while backup_path.exists():
+            backup_id = f"{stamp}-{uuid.uuid4().hex[:8]}"
+            backup_path = self.profile_backups_dir / f"{backup_id}.json"
         payload = {
             "schema_version": _PROFILE_BACKUP_SCHEMA,
             "backup_id": backup_id,
             "created_at": created_at,
             "reason": reason,
             "profile_id": profile.profile_id,
-            "profile": profile.to_dict(),
+            "profile_sha256": _profile_checksum(profile_data),
+            "profile": profile_data,
         }
-        backup_path = self.profile_backups_dir / f"{backup_id}.json"
         atomic_write_json(backup_path, payload)
+        try:
+            size_bytes = backup_path.stat().st_size
+        except OSError:
+            size_bytes = 0
+        self.prune_profile_backups()
         return ProfileBackupRecord(
             backup_id=backup_id,
             profile_id=profile.profile_id,
@@ -428,6 +475,8 @@ class ProfileStore:
             created_at=created_at,
             reason=reason,
             path=backup_path,
+            size_bytes=size_bytes,
+            verified=True,
         )
 
     def _parse_profile_backup(self, path: Path) -> tuple[ProfileBackupRecord, HardwareProfile]:
@@ -440,6 +489,12 @@ class ProfileStore:
         raw_profile = data.get("profile")
         if not isinstance(raw_profile, dict):
             raise ProfileFormatError(f"Profile backup '{path.name}' has no profile data.")
+        expected_checksum = data.get("profile_sha256")
+        verified = False
+        if expected_checksum is not None:
+            if not isinstance(expected_checksum, str) or expected_checksum.lower() != _profile_checksum(raw_profile):
+                raise ProfileFormatError(f"Profile backup '{path.name}' failed its integrity check.")
+            verified = True
         try:
             profile = HardwareProfile.from_dict(raw_profile)
         except (ProfileFormatError, ValueError, TypeError) as exc:
@@ -460,6 +515,14 @@ class ProfileStore:
             or reason not in _PROFILE_BACKUP_REASONS
         ):
             raise ProfileFormatError(f"Profile backup '{path.name}' has invalid metadata.")
+        try:
+            parse_utc(created_at)
+        except (TypeError, ValueError) as exc:
+            raise ProfileFormatError(f"Profile backup '{path.name}' has an invalid timestamp.") from exc
+        try:
+            size_bytes = path.stat().st_size
+        except OSError:
+            size_bytes = 0
         record = ProfileBackupRecord(
             backup_id=backup_id,
             profile_id=profile.profile_id,
@@ -467,6 +530,8 @@ class ProfileStore:
             created_at=created_at,
             reason=str(reason),
             path=path,
+            size_bytes=size_bytes,
+            verified=verified,
         )
         return record, profile
 
@@ -486,6 +551,103 @@ class ProfileStore:
             records.append(record)
         records.sort(key=lambda item: (item.created_at, item.backup_id), reverse=True)
         return records
+
+    def prune_profile_backups(self, policy: BackupPolicy | None = None) -> int:
+        """Remove expired or excess saved-profile backups. Returns the count removed.
+
+        The newest readable backup is always kept so the last change can still
+        be undone. Zero limits disable that check. Malformed backup files are
+        skipped and never deleted.
+        """
+        active = policy or self.backup_policy
+        if active.max_age_days <= 0 and active.max_backups <= 0 and active.max_total_bytes <= 0:
+            return 0
+        records = self.list_profile_backups()
+        if len(records) <= 1:
+            return 0
+        now = datetime.now(timezone.utc)
+        kept_count = 0
+        kept_bytes = 0
+        removed = 0
+        for index, record in enumerate(records):
+            should_remove = False
+            if index > 0:
+                try:
+                    age_days = (now - parse_utc(record.created_at)).total_seconds() / 86400.0
+                except (TypeError, ValueError):
+                    age_days = 0.0
+                if active.max_age_days > 0 and age_days > active.max_age_days:
+                    should_remove = True
+                if not should_remove and active.max_backups > 0 and kept_count >= active.max_backups:
+                    should_remove = True
+                if (
+                    not should_remove
+                    and active.max_total_bytes > 0
+                    and kept_bytes + record.size_bytes > active.max_total_bytes
+                ):
+                    should_remove = True
+            if should_remove:
+                try:
+                    record.path.unlink()
+                    removed += 1
+                except OSError as exc:
+                    self._warn(f"Could not remove expired backup '{record.path.name}': {exc}")
+                continue
+            kept_count += 1
+            kept_bytes += record.size_bytes
+        return removed
+
+    def verify_profile_backups(self) -> BackupIntegrityReport:
+        """Check every backup wrapper and checksum without changing any file."""
+        verified = 0
+        legacy = 0
+        failed = 0
+        total_bytes = 0
+        issues: list[str] = []
+        try:
+            paths = sorted(self.profile_backups_dir.glob("*.json"))
+        except OSError as exc:
+            raise StorageError(f"Could not list saved-profile backups: {exc}") from exc
+        for path in paths:
+            try:
+                record, _profile = self._parse_profile_backup(path)
+            except ProfileFormatError as exc:
+                failed += 1
+                issues.append(str(exc))
+                continue
+            total_bytes += record.size_bytes
+            if record.verified:
+                verified += 1
+            else:
+                legacy += 1
+        return BackupIntegrityReport(
+            verified=verified,
+            legacy=legacy,
+            failed=failed,
+            total_bytes=total_bytes,
+            issues=tuple(issues),
+        )
+
+    def delete_profile_backup(self, backup_id: str) -> bool:
+        """Delete one readable backup file permanently. Returns False when missing."""
+        records = self.list_profile_backups()
+        selected = next((record for record in records if record.backup_id == backup_id), None)
+        if selected is None:
+            return False
+        try:
+            selected.path.unlink()
+        except OSError as exc:
+            raise StorageError(f"Could not delete the saved-profile backup: {exc}") from exc
+        return True
+
+    def update_backup_policy(self, policy: BackupPolicy) -> None:
+        """Store a new backup policy in settings.json and apply it."""
+        if not isinstance(policy, BackupPolicy):
+            raise TypeError("policy must be a BackupPolicy")
+        updated = replace(self.settings, backup_policy=policy)
+        save_settings(self.data_dir, updated)
+        self.settings = updated
+        self.backup_policy = policy
 
     def restore_profile_backup(self, backup_id: str | None = None) -> HardwareProfile:
         """Restore the newest saved-profile backup, or a selected one.
@@ -515,6 +677,7 @@ class ProfileStore:
                 f"Restored saved profile '{profile.name}' from backup '{selected.backup_id}', "
                 f"but could not remove the used backup file: {exc}"
             )
+        self.prune_profile_backups()
         return profile
 
 

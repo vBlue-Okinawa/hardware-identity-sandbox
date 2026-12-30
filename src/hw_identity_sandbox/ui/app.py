@@ -16,7 +16,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from .. import APP_NAME
-from ..capabilities import HostCapabilities, MockCapabilityProvider
+from ..capabilities import HostCapabilities, MockCapabilityProvider, vtpm_readiness_reason
 from ..cleaner import (
     GROUP_LABELS,
     GROUP_ROBRUN,
@@ -100,6 +100,9 @@ class SandboxApp(tk.Tk):
         self._cleaner_selected_id: str | None = None
         self._cleaner_busy = False
         self._cleaner_backups: list[BackupRecord] = []
+        self._backup_window: tk.Toplevel | None = None
+        self._bm_tree: ttk.Treeview | None = None
+        self._bm_policy_vars: dict[str, tk.StringVar] = {}
         self._toast_seq = 0
         self.current_page = "workspace"
 
@@ -114,6 +117,9 @@ class SandboxApp(tk.Tk):
         self._show_page("workspace")
         self.refresh_all()
         self.report_callback_exception = self._handle_callback_exception
+        startup_notes = list(getattr(service, "startup_notes", []) or [])
+        if startup_notes:
+            self._toast(f"Session recovery: {startup_notes[0]}")
         self._initial_refresh_id = self.after(120, lambda: self._system_refresh_async(False))
 
     # ------------------------------------------------------------------ setup
@@ -1103,9 +1109,19 @@ class SandboxApp(tk.Tk):
                     message = messages.get_nowait()
                     if message[0] == "progress":
                         if on_progress is not None:
-                            on_progress(message[1], message[2])
+                            try:
+                                on_progress(message[1], message[2])
+                            except Exception:
+                                self.logger.exception("Cleaner progress handler failed.")
                     else:
-                        on_done(message[1], message[2])
+                        try:
+                            on_done(message[1], message[2])
+                        except Exception:
+                            # Never leave the page locked in a busy state because
+                            # a cosmetic update failed after the job finished.
+                            self.logger.exception("Cleaner completion handler failed.")
+                            self._cleaner_busy = False
+                            self._cleaner_progress_stop()
                         return
             except queue.Empty:
                 pass
@@ -1124,13 +1140,13 @@ class SandboxApp(tk.Tk):
             return
         self._cleaner_busy = True
         self.cleaner_status_var.set("Scanning approved locations...")
-        self._cleaner_progress_start()
-        self._render_cleaner()
         self._start_cleaner_job(
             "hwis-cleaner-scan",
             lambda _emit: self.cleaner.scan(),
             lambda plan, error: self._cleaner_scan_done(plan, error, bool(auto)),
         )
+        self._cleaner_progress_start()
+        self._render_cleaner()
 
     def _cleaner_scan_done(self, plan: ScanResult | None, error: Exception | None, auto: bool = False) -> None:
         self._cleaner_busy = False
@@ -1171,8 +1187,6 @@ class SandboxApp(tk.Tk):
             return
         self._cleaner_busy = True
         self.cleaner_status_var.set("Cleaning selected items...")
-        self._cleaner_progress_start()
-        self._render_cleaner()
         plan = self._cleaner_plan
 
         def work(emit):
@@ -1193,6 +1207,8 @@ class SandboxApp(tk.Tk):
             self._cleaner_clean_done,
             on_progress=self._cleaner_progress_tick,
         )
+        self._cleaner_progress_start()
+        self._render_cleaner()
 
     def _cleaner_progress_tick(self, done: int, total: int) -> None:
         if not self._cleaner_busy or self._closing:
@@ -1249,13 +1265,13 @@ class SandboxApp(tk.Tk):
             return
         self._cleaner_busy = True
         self.cleaner_status_var.set("Restoring the latest backup...")
-        self._cleaner_progress_start()
-        self._render_cleaner()
         self._start_cleaner_job(
             "hwis-cleaner-restore",
             lambda _emit: self.cleaner.restore_backup(),
             self._cleaner_restore_done,
         )
+        self._cleaner_progress_start()
+        self._render_cleaner()
 
     def _cleaner_restore_done(self, result, error: Exception | None) -> None:
         self._cleaner_busy = False
@@ -1341,6 +1357,8 @@ class SandboxApp(tk.Tk):
             actions, "Restore last backup", self._on_restore_saved_backup, "secondary"
         )
         self.saved_restore_btn.pack(side="left", padx=(0, S(8)))
+        self.saved_backups_btn = self._button(actions, "Backups...", self._open_backup_manager, "secondary")
+        self.saved_backups_btn.pack(side="left", padx=(0, S(8)))
         self.delete_saved_btn = self._button(actions, "Delete", self._on_delete_saved, "danger")
         self.delete_saved_btn.pack(side="left")
         tk.Label(
@@ -1756,6 +1774,7 @@ class SandboxApp(tk.Tk):
         self._enable_button(self.load_saved_btn, has_selection and self.service.environment_active, "primary")
         self._enable_button(self.export_saved_btn, has_selection, "secondary")
         self._enable_button(self.saved_restore_btn, bool(self._saved_backups), "secondary")
+        self._enable_button(self.saved_backups_btn, True, "secondary")
         self._enable_button(self.delete_saved_btn, has_selection, "danger")
 
     def _on_saved_select(self, _event=None) -> None:
@@ -1812,35 +1831,7 @@ class SandboxApp(tk.Tk):
         self._enable_button(self.diag_refresh_btn, not running, "secondary")
 
     def _vtpm_not_ready_reason(self, host: HostCapabilities) -> str:
-        if not host.is_windows:
-            return "Virtual TPM provisioning needs a Windows host with Hyper-V."
-        if host.edition_supports_hyperv is False:
-            return (
-                "This Windows edition does not include Hyper-V. The vTPM plan stays in the profile and export; "
-                "run the exported script on a Pro, Enterprise, Education, or Server host."
-            )
-        if not host.hyperv_installed:
-            return (
-                "Hyper-V is not installed on this host. The vTPM plan stays in the profile and export; "
-                "enable Hyper-V before you run the exported script."
-            )
-        if host.hyperv_service != "Running":
-            return (
-                f"Hyper-V is installed, but its management service is not running (state: {host.hyperv_service}). "
-                "Start the Hyper-V Virtual Machine Management service (vmms) before you run the exported script."
-            )
-        if host.hyperv_cmdlets_missing is None:
-            return (
-                "Hyper-V is running, but the required PowerShell cmdlets were not checked. "
-                "Refresh host checks before you run the exported script."
-            )
-        if host.hyperv_cmdlets_missing:
-            return (
-                "Hyper-V is running, but required PowerShell cmdlets are missing: "
-                f"{', '.join(host.hyperv_cmdlets_missing)}. "
-                "Install the Hyper-V management tools before you run the exported script."
-            )
-        return "Hyper-V is not ready on this host. The vTPM plan stays in the profile and export."
+        return vtpm_readiness_reason(host)
 
     def _render_tpm_callout(self) -> None:
         profile = self.service.current_profile
@@ -2197,6 +2188,347 @@ class SandboxApp(tk.Tk):
         )
         if restored is None:
             self.refresh_all()
+
+    # ------------------------------------------------------------------ backup manager
+    def _open_backup_manager(self) -> None:
+        window = self._backup_window
+        if window is not None:
+            try:
+                if window.winfo_exists():
+                    window.deiconify()
+                    window.lift()
+                    window.focus_set()
+                    self._render_backup_manager()
+                    return
+            except tk.TclError:
+                pass
+        window = tk.Toplevel(self)
+        window.title(f"{APP_NAME} - Saved-profile backups")
+        window.configure(bg=T.BG)
+        window.geometry(f"{S(900)}x{S(660)}")
+        window.minsize(S(760), S(590))
+        window.transient(self)
+        window.protocol("WM_DELETE_WINDOW", self._close_backup_manager)
+        self._backup_window = window
+
+        header = tk.Frame(window, bg=T.BG)
+        header.pack(fill="x", padx=S(20), pady=(S(18), S(10)))
+        tk.Label(
+            header,
+            text="Saved-profile backups",
+            font=font(15, "bold"),
+            bg=T.BG,
+            fg=T.TEXT,
+            anchor="w",
+        ).pack(anchor="w")
+        tk.Label(
+            header,
+            text="Restore, delete or verify individual backups, and set automatic retention limits. "
+            "The newest backup is always kept.",
+            font=font(9),
+            bg=T.BG,
+            fg=T.MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=S(820),
+        ).pack(anchor="w", pady=(S(3), 0))
+
+        table = tk.Frame(window, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER)
+        table.pack(fill="both", expand=True, padx=S(20))
+        frame, tree = self._tree(
+            table,
+            [
+                ("profile", "Profile", 190, True),
+                ("created", "Created", 150, False),
+                ("reason", "Reason", 84, False),
+                ("size", "Size", 78, False),
+                ("integrity", "Integrity", 84, False),
+            ],
+            height=7,
+        )
+        frame.pack(fill="both", expand=True, padx=S(8), pady=S(8))
+        tree.bind("<<TreeviewSelect>>", self._on_bm_select)
+        self._bm_tree = tree
+
+        actions = tk.Frame(window, bg=T.BG)
+        actions.pack(fill="x", padx=S(20), pady=(S(10), S(6)))
+        self._bm_restore_btn = self._button(actions, "Restore selected", self._on_bm_restore, "primary")
+        self._bm_restore_btn.pack(side="left", padx=(0, S(8)))
+        self._bm_delete_btn = self._button(actions, "Delete selected", self._on_bm_delete, "danger")
+        self._bm_delete_btn.pack(side="left", padx=(0, S(8)))
+        self._bm_verify_btn = self._button(actions, "Verify all", self._on_bm_verify, "secondary")
+        self._bm_verify_btn.pack(side="left", padx=(0, S(8)))
+        self._bm_close_btn = self._button(actions, "Close", self._close_backup_manager, "secondary")
+        self._bm_close_btn.pack(side="right")
+
+        policy_card = tk.Frame(window, bg=T.SUBTLE_BG, highlightthickness=1, highlightbackground=T.BORDER)
+        policy_card.pack(fill="x", padx=S(20), pady=(S(4), S(8)))
+        policy_inner = tk.Frame(policy_card, bg=T.SUBTLE_BG)
+        policy_inner.pack(fill="x", padx=S(14), pady=S(11))
+        tk.Label(
+            policy_inner,
+            text="RETENTION LIMITS  (0 = no limit)",
+            font=font(8, "bold"),
+            bg=T.SUBTLE_BG,
+            fg=T.TEAL,
+            anchor="w",
+        ).pack(fill="x", pady=(0, S(6)))
+        fields = tk.Frame(policy_inner, bg=T.SUBTLE_BG)
+        fields.pack(fill="x")
+        self._bm_policy_vars = {}
+        for key, label, width in (
+            ("age", "Max age (days)", 8),
+            ("count", "Max count", 8),
+            ("mb", "Max total (MB)", 9),
+        ):
+            cell = tk.Frame(fields, bg=T.SUBTLE_BG)
+            cell.pack(side="left", padx=(0, S(16)))
+            tk.Label(cell, text=label, font=font(8), bg=T.SUBTLE_BG, fg=T.MUTED, anchor="w").pack(anchor="w")
+            var = tk.StringVar(value="")
+            entry = tk.Entry(
+                cell,
+                textvariable=var,
+                width=width,
+                font=font(10),
+                relief="flat",
+                bg=T.CARD,
+                fg=T.TEXT,
+                highlightthickness=1,
+                highlightbackground=T.BORDER,
+                highlightcolor=T.AMBER_BRIGHT,
+                insertbackground=T.TEXT,
+            )
+            entry.pack(anchor="w", pady=(S(3), 0), ipady=S(4))
+            self._bm_policy_vars[key] = var
+        policy_buttons = tk.Frame(policy_inner, bg=T.SUBTLE_BG)
+        policy_buttons.pack(fill="x", pady=(S(9), 0))
+        self._bm_save_policy_btn = self._button(policy_buttons, "Save limits", self._on_bm_save_policy, "secondary")
+        self._bm_save_policy_btn.pack(side="left", padx=(0, S(8)))
+        self._bm_prune_btn = self._button(policy_buttons, "Remove expired now", self._on_bm_prune, "secondary")
+        self._bm_prune_btn.pack(side="left")
+
+        self._bm_status_var = tk.StringVar(value="")
+        tk.Label(
+            window,
+            textvariable=self._bm_status_var,
+            font=font(9),
+            bg=T.BG,
+            fg=T.MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=S(840),
+        ).pack(fill="x", padx=S(20), pady=(0, S(14)))
+        self._load_bm_policy_vars()
+        self._render_backup_manager()
+
+    def _load_bm_policy_vars(self) -> None:
+        policy = self.service.backup_policy
+        if "age" not in self._bm_policy_vars:
+            return
+        self._bm_policy_vars["age"].set(f"{policy.max_age_days:g}")
+        self._bm_policy_vars["count"].set(str(policy.max_backups))
+        self._bm_policy_vars["mb"].set(f"{policy.max_total_mb:g}")
+
+    def _close_backup_manager(self) -> None:
+        window = self._backup_window
+        self._backup_window = None
+        self._bm_tree = None
+        if window is not None:
+            try:
+                window.destroy()
+            except tk.TclError:
+                pass
+
+    def _render_backup_manager(self) -> None:
+        window = self._backup_window
+        tree = self._bm_tree
+        if window is None or tree is None:
+            return
+        try:
+            if not window.winfo_exists() or not tree.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        try:
+            backups = self.service.list_profile_backups()
+        except SandboxError as exc:
+            self._bm_status_var.set(f"Could not read backups: {exc}")
+            return
+        selected = tree.selection()
+        selected_id = selected[0] if selected else None
+        tree.delete(*tree.get_children())
+        ids: list[str] = []
+        for record in backups:
+            ids.append(record.backup_id)
+            tree.insert(
+                "",
+                "end",
+                iid=record.backup_id,
+                values=(
+                    record.profile_name,
+                    _format_local(record.created_at),
+                    record.reason.capitalize(),
+                    format_bytes(record.size_bytes),
+                    "Verified" if record.verified else "Legacy",
+                ),
+            )
+        if selected_id in ids:
+            tree.selection_set(selected_id)
+            tree.focus(selected_id)
+        policy = self.service.backup_policy
+        total_bytes = sum(record.size_bytes for record in backups)
+        self._bm_status_var.set(
+            f"{len(backups)} backup(s), {format_bytes(total_bytes)}. "
+            f"Limits: age {policy.max_age_days:g} day(s), count {policy.max_backups}, "
+            f"total {policy.max_total_mb:g} MB."
+        )
+        self._on_bm_select()
+
+    def _on_bm_select(self, _event=None) -> None:
+        tree = self._bm_tree
+        if tree is None:
+            return
+        try:
+            if not tree.winfo_exists():
+                return
+            has_selection = bool(tree.selection())
+        except tk.TclError:
+            return
+        self._enable_button(self._bm_restore_btn, has_selection, "primary")
+        self._enable_button(self._bm_delete_btn, has_selection, "danger")
+
+    def _bm_selected_id(self) -> str | None:
+        tree = self._bm_tree
+        if tree is None:
+            return None
+        try:
+            selection = tree.selection()
+        except tk.TclError:
+            return None
+        return selection[0] if selection else None
+
+    def _on_bm_restore(self) -> None:
+        backup_id = self._bm_selected_id()
+        if backup_id is None:
+            return
+        record = next((item for item in self.service.list_profile_backups() if item.backup_id == backup_id), None)
+        if record is None:
+            self._render_backup_manager()
+            return
+        current = self.service.current_profile
+        message = (
+            f"Restore backup of '{record.profile_name}' from {_format_local(record.created_at)}?\n\n"
+            "If this profile exists now, its current version is backed up first."
+        )
+        if (
+            self.service.has_unsaved_changes
+            and current is not None
+            and current.profile_id == record.profile_id
+        ):
+            message += "\n\nThe profile is open with unsaved edits. Restoring replaces those edits in the workspace."
+        if not messagebox.askyesno("Restore selected backup?", message, parent=self._backup_window, icon="question"):
+            return
+
+        def restore():
+            profile = self.service.restore_profile_backup(backup_id)
+            self._saved_selected_id = profile.profile_id
+            return profile
+
+        restored = self._run_action(
+            restore,
+            lambda profile: f"Restored saved profile '{profile.name}' from backup.",
+        )
+        if restored is not None:
+            self._render_backup_manager()
+        else:
+            self.refresh_all()
+            self._render_backup_manager()
+
+    def _on_bm_delete(self) -> None:
+        backup_id = self._bm_selected_id()
+        if backup_id is None:
+            return
+        record = next((item for item in self.service.list_profile_backups() if item.backup_id == backup_id), None)
+        if record is None:
+            self._render_backup_manager()
+            return
+        if not messagebox.askyesno(
+            "Delete selected backup?",
+            f"Delete the backup of '{record.profile_name}' from {_format_local(record.created_at)} permanently?\n\n"
+            "This cannot be undone.",
+            parent=self._backup_window,
+            icon="warning",
+        ):
+            return
+
+        def remove():
+            if not self.service.delete_profile_backup(backup_id):
+                raise SandboxError("The selected backup was not found.")
+            return True
+
+        removed = self._run_action(remove, "Deleted selected backup.")
+        self._render_backup_manager()
+        if removed is None:
+            self.refresh_all()
+
+    def _on_bm_verify(self) -> None:
+        try:
+            report = self.service.verify_profile_backups()
+        except SandboxError as exc:
+            self._bm_status_var.set(f"Integrity check failed: {exc}")
+            return
+        text = (
+            f"Integrity check: {report.verified} verified, {report.legacy} legacy, "
+            f"{report.failed} failed ({format_bytes(report.total_bytes)})."
+        )
+        if report.issues:
+            text += f" First problem: {report.issues[0]}"
+        self._bm_status_var.set(text)
+        self._toast(
+            f"Backup integrity: {report.verified} verified, {report.failed} failed.",
+            kind="error" if report.failed else "ok",
+        )
+
+    def _on_bm_save_policy(self) -> None:
+        try:
+            age = float(self._bm_policy_vars["age"].get().strip().replace(",", "."))
+            count_text = self._bm_policy_vars["count"].get().strip()
+            count = int(count_text)
+            if str(count) != count_text.lstrip("+"):
+                raise ValueError("count")
+            mb = float(self._bm_policy_vars["mb"].get().strip().replace(",", "."))
+        except (KeyError, TypeError, ValueError):
+            messagebox.showerror(
+                APP_NAME,
+                "Enter numbers for the backup limits. Use 0 for no limit, and a whole number for count.",
+                parent=self._backup_window,
+            )
+            return
+        try:
+            removed = self.service.update_backup_policy(
+                max_age_days=age, max_backups=count, max_total_mb=mb
+            )
+        except SandboxError as exc:
+            messagebox.showerror(APP_NAME, str(exc), parent=self._backup_window)
+            return
+        self._load_bm_policy_vars()
+        self.refresh_all()
+        self._render_backup_manager()
+        self._bm_status_var.set(
+            f"Backup limits saved. Removed {removed} expired backup(s)."
+        )
+        self._toast(f"Backup limits saved. Removed {removed} expired backup(s).")
+
+    def _on_bm_prune(self) -> None:
+        try:
+            removed = self.service.prune_profile_backups()
+        except SandboxError as exc:
+            messagebox.showerror(APP_NAME, str(exc), parent=self._backup_window)
+            return
+        self.refresh_all()
+        self._render_backup_manager()
+        self._bm_status_var.set(f"Removed {removed} expired backup(s).")
+        self._toast(f"Removed {removed} expired backup(s).")
 
     def _on_start_env(self) -> None:
         self._run_action(

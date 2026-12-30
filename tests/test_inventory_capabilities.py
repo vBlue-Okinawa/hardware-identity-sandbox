@@ -7,6 +7,7 @@ from hw_identity_sandbox.capabilities import (
     WindowsCapabilityProvider,
     fallback_capabilities,
     normalize_capability_payload,
+    vtpm_readiness_reason,
 )
 from hw_identity_sandbox.inventory import (
     MockInventoryProvider,
@@ -207,6 +208,31 @@ class CapabilityTests(unittest.TestCase):
         host = normalize_capability_payload(payload)
         self.assertIsNone(host.hyperv_cmdlets_missing)
         self.assertFalse(host.hyperv_cmdlets_ready)
+        self.assertFalse(host.vtpm_host_ready)
+
+    def test_missing_certificate_cmdlet_is_not_ready(self):
+        payload = self.base_payload()
+        payload["hyperv_cmdlets_missing"] = ["New-SelfSignedCertificate"]
+        host = normalize_capability_payload(payload)
+        self.assertFalse(host.vtpm_host_ready)
+
+    def test_disabled_virtualization_or_slat_is_not_ready(self):
+        payload = self.base_payload()
+        payload["virtualization_firmware_enabled"] = False
+        host = normalize_capability_payload(payload)
+        self.assertFalse(host.vtpm_host_ready)
+        self.assertIn("virtualization", vtpm_readiness_reason(host).lower())
+        payload = self.base_payload()
+        payload["slat_supported"] = False
+        host = normalize_capability_payload(payload)
+        self.assertFalse(host.vtpm_host_ready)
+        self.assertIn("slat", vtpm_readiness_reason(host).lower())
+
+    def test_old_windows_build_is_not_ready(self):
+        payload = self.base_payload()
+        payload["build"] = "9000"
+        host = normalize_capability_payload(payload)
+        self.assertFalse(host.windows_build_supported)
         self.assertFalse(host.vtpm_host_ready)
 
     def test_unknown_edition_and_service_are_handled(self):

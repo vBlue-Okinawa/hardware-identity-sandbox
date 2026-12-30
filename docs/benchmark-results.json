@@ -6,34 +6,34 @@
     "scanned_candidates": 4,
     "scanned_files": 4001,
     "scanned_bytes": 1024256,
-    "scan_wall_ms": 913.6,
-    "scan_cpu_ms": 906.2,
-    "scan_tracemalloc_peak_mb": 0.9,
-    "clean_wall_ms": 1739.6,
-    "clean_cpu_ms": 1687.5,
+    "scan_wall_ms": 933.8,
+    "scan_cpu_ms": 875.0,
+    "scan_tracemalloc_peak_mb": 0.41,
+    "clean_wall_ms": 1500.8,
+    "clean_cpu_ms": 1437.5,
     "clean_files": 4001,
     "clean_ok": true,
-    "restore_wall_ms": 1850.4,
-    "restore_cpu_ms": 1812.5,
+    "restore_wall_ms": 1543.3,
+    "restore_cpu_ms": 1500.0,
     "restore_files": 4001,
     "restore_ok": true
   },
   "packaged": {
-    "exe_size_mb": 10.75,
-    "gui_window_ready_ms_median": 664.4,
+    "exe_size_mb": 10.56,
+    "gui_window_ready_ms_median": 670.9,
     "gui_window_ready_ms_runs": [
-      664.4,
-      686.8,
-      651.2
+      670.9,
+      679.0,
+      649.6
     ],
-    "gui_peak_working_set_mb_median": 47.1,
-    "headless_diagnostics_ms_median": 875.4,
+    "gui_peak_working_set_mb_median": 47.2,
+    "headless_diagnostics_ms_median": 961.8,
     "headless_diagnostics_ms_runs": [
-      875.4,
-      884.8,
-      875.2
+      885.8,
+      961.8,
+      1057.0
     ],
-    "headless_peak_working_set_mb_median": 36.4,
+    "headless_peak_working_set_mb_median": 36.5,
     "runs": 3
   }
 }

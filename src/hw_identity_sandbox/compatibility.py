@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .capabilities import HYPERV_REQUIRED_CMDLETS, HostCapabilities
+from .capabilities import HYPERV_REQUIRED_CMDLETS, HostCapabilities, vtpm_readiness_reason
 from .inventory import PhysicalSnapshot
 from .models import (
     HardwareProfile,
@@ -95,15 +95,27 @@ def _host_checks(host: HostCapabilities) -> list[CheckResult]:
         )
         return checks
 
-    checks.append(
-        CheckResult(
-            "host_os",
-            "Host",
-            "Windows host",
-            PASS,
-            f"{prefix}{host.os_display}.",
+    if not host.windows_build_supported:
+        checks.append(
+            CheckResult(
+                "host_os",
+                "Host",
+                "Windows host",
+                WARN,
+                f"{prefix}{host.os_display}. Hyper-V vTPM export needs Windows 10 or newer; "
+                "the in-app sandbox still works.",
+            )
         )
-    )
+    else:
+        checks.append(
+            CheckResult(
+                "host_os",
+                "Host",
+                "Windows host",
+                PASS,
+                f"{prefix}{host.os_display}.",
+            )
+        )
     if host.powershell_available:
         checks.append(
             CheckResult(
@@ -175,6 +187,16 @@ def _host_checks(host: HostCapabilities) -> list[CheckResult]:
                     f"{', '.join(host.hyperv_cmdlets_missing)}. "
                     "Install the Hyper-V management tools before running the exported vTPM script."
                 ),
+            )
+        )
+    elif not host.cpu_virtualization_ready:
+        checks.append(
+            CheckResult(
+                "host_hyperv",
+                "Host",
+                "Hyper-V platform",
+                WARN,
+                _short(vtpm_readiness_reason(host)),
             )
         )
     else:
@@ -327,14 +349,18 @@ def _profile_checks(
             )
         )
     else:
+        detail = "The sandbox still works; the vTPM export is not ready on this host."
+        if host is not None:
+            detail += " " + _short(vtpm_readiness_reason(host), 240)
+        else:
+            detail += " Host checks have not completed yet."
         checks.append(
             CheckResult(
                 "profile_tpm",
                 "Virtual TPM",
                 "Virtual TPM plan",
                 WARN,
-                "vTPM is configured in the profile, but this host is not ready for Hyper-V. The sandbox still works; "
-                "the exported script needs a supported edition, a running vmms service and the required PowerShell cmdlets.",
+                _short(detail),
             )
         )
 

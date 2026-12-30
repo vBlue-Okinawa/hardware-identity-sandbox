@@ -1,6 +1,6 @@
 # Architecture
 
-Version 1.2.0, 2026-12-29. This document describes the current design, not a future plan. Read it before changing data models, session behaviour or export output.
+Version 1.3.0, 2026-12-30. This document describes the current design, not a future plan. Read it before changing data models, session behaviour or export output.
 
 ## 1. Goals and non-goals
 
@@ -47,7 +47,8 @@ Why not .NET/WPF or WinUI? The development machine had .NET runtimes but no .NET
 | `capabilities.py` | Host compatibility facts | `CAPABILITY_SCRIPT`, `HostCapabilities`, `WindowsCapabilityProvider`, `MockCapabilityProvider`. |
 | `compatibility.py` | Check report | `CheckResult`, `build_compatibility_report`, `summarize_checks`, `overall_status`. |
 | `provisioning.py` | Export bundle contents | Manifest, PowerShell template, README; `export_bundle` writes files only. |
-| `store.py` | Persistence, backups and lock | `ProfileStore`, `ProfileBackupRecord`, `SessionState`, `InstanceLock`, atomic write helpers. |
+| `settings.py` | Local settings | `BackupPolicy`, `AppSettings`, `load_settings`, `save_settings`. Defaults apply when the file is missing; invalid fields warn. |
+| `store.py` | Persistence, backups and lock | `ProfileStore`, `ProfileBackupRecord`, `BackupIntegrityReport`, `SessionState`, `InstanceLock`, atomic write helpers. Backup checksums, pruning, verification and selected restore live here. |
 | `diagnostics.py` | Logging | Per-service logger, rotating file handler, memory handler, close helper. |
 | `service.py` | Application state machine | `SandboxService`. The only place that mutates environment/profile state. |
 | `cli.py` | Argument parsing and entry | GUI by default; `--diagnostics`/`--report-out` headless. |
@@ -55,8 +56,8 @@ Why not .NET/WPF or WinUI? The development machine had .NET runtimes but no .NET
 | `ui/app.py` | Tkinter window and pages | Thin over `SandboxService`. No business rules beyond confirmations and dialogs. |
 | `ui/theme.py` | Palette and font names | Single source for UI colours. |
 | `packaging/launcher.py` | PyInstaller entry | Absolute import: PyInstaller executes its entry as a top-level module. |
-| `packaging/version_info.txt` | Windows file version resource | Product and file version 1.2.0. |
-| `HWIdentitySandbox.spec` | Build definition | Points at `packaging/launcher.py` with `pathex=['src']`. |
+| `packaging/version_info.txt` | Windows file version resource | Product and file version 1.3.0. |
+| `HWIdentitySandbox.spec` | Build definition | Points at `packaging/launcher.py` with `pathex=['src']`; excludes unused standard-library modules and uses `optimize=1`. |
 
 Dependency direction:
 
@@ -131,25 +132,45 @@ Immutable dataclass (`models.py`):
 Under the data directory (default `%LOCALAPPDATA%\HWIdentitySandbox`):
 
 ```text
+settings.json                  Optional settings: shared backup policy and custom game paths
 profiles/<profile-uuid>.json   Durable saved profiles, one file each
-profile-backups/<backup-id>.json Automatic backups of saved profiles before edits, deletion and restores
+profile-backups/<backup-id>.json Checksummed backups of saved profiles before edits, deletion and restores
 session/session.json           Active environment session and temporary profiles
+cleaner/transactions/          Cleaner backup transactions and manifests
 logs/app.log                   Rotating log, 1,000,000 bytes x 3 backups
 .instance.lock                 Advisory lock held while a service instance is active
 ```
 
 Writes use `atomic_write_text` / `atomic_write_json`: write to a temporary file in the same folder, `flush`, `os.fsync`, then `os.replace`. Failures raise `StorageError`. No direct write ever targets a saved profile or session file in place.
 
+### Settings
+
+`settings.py` reads and writes `<data_dir>/settings.json` atomically. The schema is version 1:
+
+```json
+{
+  "schema_version": 1,
+  "backups": {"max_age_days": 30.0, "max_backups": 100, "max_total_mb": 200.0},
+  "custom_game_paths": {"rust": [], "robrun": []}
+}
+```
+
+- A missing file means defaults. Invalid fields or a bad schema fall back to defaults and return warnings; the Cleaner and diagnostics show those warnings.
+- `BackupPolicy` is shared by saved-profile backups and Cleaner backups. Zero disables one limit. The newest backup is always kept. `max_total_bytes` is `max_total_mb * 1024 * 1024`.
+- Custom game paths must be absolute. Relative paths, blank strings and duplicates (case-folded) are ignored or de-duplicated with a warning.
+- `SandboxService.update_backup_policy(...)` validates, writes settings, updates the in-memory policy and prunes immediately. `save_settings` imports `atomic_write_json` lazily to avoid a cycle.
+
 ### Saved-profile backups
 
-`ProfileStore.backup_saved(profile_id, reason=...)` copies the current saved profile into `profile-backups/<timestamp>-<random>.json` before an edit, delete or restore. The wrapper stores `schema_version: 1`, `backup_id`, `created_at`, `reason` (`edit`, `delete` or `restore`), `profile_id` and the full saved `HardwareProfile` under `profile`. Writes use `atomic_write_json`.
+`ProfileStore.backup_saved(profile_id, reason=...)` copies the current saved profile into `profile-backups/<timestamp>-<random>.json` before an edit, delete or restore. The timestamp uses microseconds plus a random 8-hex suffix. The wrapper stores `schema_version: 1`, `backup_id`, `created_at`, `reason` (`edit`, `delete` or `restore`), `profile_id`, `profile_sha256` (SHA-256 of the canonical profile data) and the full saved `HardwareProfile` under `profile`. Writes use `atomic_write_json`. After writing, `prune_profile_backups()` applies the current policy.
 
 - `SandboxService.save_current` backs up the on-disk saved profile with reason `edit` before it overwrites it. A backup failure raises `StorageError` and leaves the library file unchanged.
 - `SandboxService.delete_saved` backs up with reason `delete` before it removes the profile. A backup failure aborts the delete.
-- `restore_profile_backup(backup_id=None)` chooses the newest readable backup, or a selected ID. If that profile exists now, it backs up the current version with reason `restore` first. It then writes the restored profile atomically and removes the used backup file only after the write succeeds. If no profile exists now (restoring a deleted profile), no extra backup is made.
-- `list_profile_backups()` validates wrappers and skips malformed files with a warning. It never quarantines or deletes backup files. Backups are sorted newest first by `created_at`, then `backup_id`.
+- `restore_profile_backup(backup_id=None)` chooses the newest readable backup, or a selected ID. It verifies `profile_sha256` when present; a mismatch rejects the restore. Legacy 1.2.0 backups without a checksum are readable and reported as `verified=False` ("Legacy"). If that profile exists now, it backs up the current version with reason `restore` first. It then writes the restored profile atomically, removes the used backup only after the write succeeds, and prunes.
+- `list_profile_backups()` validates wrappers, skips malformed files with a warning, and never quarantines or deletes malformed files. `ProfileBackupRecord` carries `size_bytes` and `verified`. Records sort newest first by `created_at`, then `backup_id`.
+- `verify_profile_backups()` returns `BackupIntegrityReport(verified, legacy, failed, total_bytes, issues)` without changing files. `delete_profile_backup(id)` permanently removes one readable backup. `prune_profile_backups()` removes backups older than `max_age_days`, beyond `max_backups`, or above `max_total_mb`, always keeping the newest readable backup.
 - `SandboxService.restore_profile_backup` reloads the saved list and, if the workspace holds that same saved profile, replaces the workspace profile with the restored version and clears the dirty flag.
-- Backups live in their own folder, so `profiles/*.json` listing and Cleaner sandbox rules do not treat them as saved profiles or leftovers. Backup files are not encrypted and are not pruned automatically.
+- Backups live in their own folder, so `profiles/*.json` listing and Cleaner sandbox rules do not treat them as saved profiles or leftovers. Backup files are not encrypted.
 
 ### Instance lock
 
@@ -255,11 +276,13 @@ Normalization in `normalize_inventory_payload`:
 - OS caption/version/build/architecture from `Win32_OperatingSystem`.
 - `EditionID` from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`.
 - `vmms` service state (`NotInstalled` if `Get-Service` fails; otherwise `Running`/`Stopped`/etc.).
-- Required Hyper-V PowerShell cmdlets missing from `Get-Command`: `Get-VM`, `New-VM`, `Get-VMSwitch`, `New-VMSwitch`, `Add-VMNetworkAdapter`, `Get-VMNetworkAdapter`, `Set-VMNetworkAdapter`, `Set-VMKeyProtector`, `Enable-VMTPM` (all read-only lookups).
+- Required PowerShell cmdlets missing from `Get-Command` (10 total): `Get-VM`, `New-VM`, `Get-VMSwitch`, `New-VMSwitch`, `Add-VMNetworkAdapter`, `Get-VMNetworkAdapter`, `Set-VMNetworkAdapter`, `Set-VMKeyProtector`, `Enable-VMTPM` and `New-SelfSignedCertificate` (all read-only lookups).
 - `HypervisorPresent` from `Win32_ComputerSystem`.
 - `VirtualizationFirmwareEnabled` and `SecondLevelAddressTranslationExtensions` from `Win32_Processor`.
 
-`edition_supports_hyperv` maps known edition IDs: Pro/Pro for Workstations/Enterprise/Education/Server variants → true; Home/Core variants and IoT Core → false; unknown → `None`. `hyperv_installed` is true for installed service states, including `Stopped`. `vtpm_host_ready` is true only when the host is Windows, PowerShell is available, the edition supports Hyper-V, `hyperv_service == "Running"`, and `hyperv_cmdlets_missing == ()`. A `None` cmdlet list means cmdlets were not checked and is not ready. It does not require elevation, because the app itself never runs Hyper-V changes.
+`edition_supports_hyperv` maps known edition IDs: Pro/Pro for Workstations/Enterprise/Education/Server variants → true; Home/Core variants and IoT Core → false; unknown → `None`. `hyperv_installed` is true for installed service states, including `Stopped`. `windows_build_supported` is true for build 10240 (Windows 10) or newer; unknown builds are not rejected. `cpu_virtualization_ready` is false only when firmware virtualization or SLAT is explicitly `False`; unknown is not rejected. `vtpm_host_ready` requires Windows, PowerShell, a supported build, a supporting edition, `hyperv_service == "Running"`, all 10 cmdlets (`hyperv_cmdlets_missing == ()`) and `cpu_virtualization_ready`. A `None` cmdlet list means cmdlets were not checked and is not ready. It does not require elevation, because the app itself never runs Hyper-V changes.
+
+`vtpm_readiness_reason(host)` is the single plain-language reason used by compatibility checks, the UI callout and diagnostics. It names the failing prerequisite: not Windows, PowerShell unavailable, build older than Windows 10, Home edition (which has no supported Hyper-V alternative), Hyper-V not installed, service not running, cmdlets unchecked or missing, CPU virtualization disabled in firmware, or SLAT unavailable.
 
 Provider failure returns `fallback_capabilities(message)` with `powershell_available=False`; the Compatibility page then shows a failure for PowerShell and an informational pending message.
 
@@ -275,14 +298,14 @@ Host checks:
 
 - `host_os`: FAIL if not Windows; PASS otherwise.
 - `host_powershell`: PASS if the capability script parsed; FAIL if unavailable.
-- `host_hyperv`: WARN if the edition cannot include Hyper-V, Hyper-V is absent, status is unknown, the `vmms` service is installed but not running, the required cmdlets are missing, or cmdlet status was not checked; PASS only when `vmms` is running and all 9 required cmdlets are available.
+- `host_hyperv`: WARN if the Windows build is older than Windows 10, CPU virtualization/SLAT is explicitly unavailable, the edition cannot include Hyper-V, Hyper-V is absent, status is unknown, the `vmms` service is installed but not running, required cmdlets are missing, or cmdlet status was not checked; PASS only when the service is running, all 10 required cmdlets are available and build/CPU checks pass.
 - `host_admin`: INFO; the app never needs admin rights; exported scripts do.
 
 Profile checks (or one INFO `profile_none` if no profile):
 
 - `profile_format`: FAIL when `validate_profile` returns errors; PASS otherwise (covers format, uniqueness, TPM config and name).
 - `profile_distinct`: compares every simulated value with every available physical row using normalized text. FAIL on collision. INFO if no physical data is available. PASS otherwise, with a note when some physical rows were unavailable.
-- `profile_tpm`: INFO when disabled; WARN when enabled but host is not vTPM-ready; PASS when enabled, valid and host is ready. Invalid TPM config also triggers profile format failure.
+- `profile_tpm`: INFO when disabled; WARN when enabled but host is not vTPM-ready, with the short `vtpm_readiness_reason` detail; PASS when enabled, valid and host is ready. Invalid TPM config also triggers profile format failure.
 - `isolation_scope`: INFO reminder of what export does and does not apply.
 
 Overall summary: FAIL if any FAIL; else WARN if any WARN; else PASS. The UI shows the count for each status.
@@ -315,7 +338,8 @@ See [HYPERV_VTPM.md](HYPERV_VTPM.md) for the exact commands and assumptions.
 - Dark sidebar: brand, four navigation rows, environment status card with session short ID, expiry hint, and Start / Restart / Shut down buttons.
 - Pages are frames in a grid in the content area; `_show_page` raises the selected one and re-renders its data.
 - Workspace: two cards with accent stripes (teal physical, amber simulated), Treeview tables, profile name Entry, TPM Checkbutton, lifetime label, action bar and toast line. An empty-state overlay uses `place` over the simulated tree.
-- Saved profiles: Treeview library on the left, read-only Text details with scrollbar on the right, Load / Export / Restore last backup / Delete buttons. The count label shows the number of saved profiles and backups. Restore is enabled when a readable backup exists.
+- Saved profiles: Treeview library on the left, read-only Text details with scrollbar on the right, Load / Export / Restore last backup / Backups... / Delete buttons. The count label shows the number of saved profiles and backups. Restore is enabled when a readable backup exists.
+- Backups manager (`_open_backup_manager`): a separate 900x660 dialog with a Treeview of all saved-profile backups (name, created, reason, size, integrity), Restore selected / Delete selected / Verify all / Close, retention fields (max age days, max count, max total MB), Save limits, Remove expired now, and a status line. Verification and policy changes show their results in the status line; selected actions require a selected row.
 - Compatibility: summary strip, vTPM callout with state badge, checks Treeview and full-detail footer.
 - Diagnostics: two read-only Text widgets with scrollbars (report and recent activity), Refresh and Save report buttons.
 - Sizing uses a DPI scale `_SCALE = winfo_fpixels("1i") / 96`. `S(px)` scales pixel dimensions; fonts use point sizes. Windows DPI awareness is set to system-aware before Tk starts.
@@ -328,6 +352,7 @@ See [HYPERV_VTPM.md](HYPERV_VTPM.md) for the exact commands and assumptions.
 - `_system_refresh_async` sets `_system_worker_running`, re-renders, and starts a daemon thread that calls `service.refresh_inventory()` then `service.refresh_capabilities()`. Slow PowerShell calls happen off the UI thread and outside the service state lock.
 - Completion posts `_system_refresh_done` with `after(0, ...)`; the worker ignores Tk errors if the window closed meanwhile.
 - The GUI disables the refresh buttons while checks run. The initial refresh is scheduled 120 ms after startup and stored as `_initial_refresh_id` so the UI smoke test can cancel it.
+- Cleaner scan/clean/restore use `_start_cleaner_job`: a daemon worker writes progress and result tuples into a `queue.Queue`; the UI polls it with `after(50, poll)`. A worker never calls Tk. The queue is started before cosmetic progress/render updates, and handler exceptions are logged so a failed update cannot leave `_cleaner_busy` stuck. Tk objects must be collected on the main thread; collecting `tkinter.Variable` objects in a worker thread runs a Tcl call from that thread and blocks.
 - All other service calls happen on the UI thread. `SandboxService` methods use a re-entrant lock; `compatibility_checks()` can be called safely from the UI.
 
 ### Confirmations
@@ -374,11 +399,11 @@ See [HYPERV_VTPM.md](HYPERV_VTPM.md) for the exact commands and assumptions.
 
 `src/hw_identity_sandbox/cleaner/` adds a second state owner beside `SandboxService`:
 
-- `detector.py`: `EnvironmentPaths` (including `local_low = %USERPROFILE%\AppData\LocalLow`), read-only `WindowsRegistryReader`, `detect_installations()`, `build_rules()`. Rules are explicit `(root, patterns, recursive, max_depth, min_age_seconds)` entries. Folder-name variants for Robrun are de-duplicated by case-folded path. The host-verified Robrun layout adds `robrun_locallow_logs`: non-recursive direct log patterns under `LocalLow\Kefir\<ROB RUN, Rob Run, Robrun, ROBRUN>` only.
+- `detector.py`: `EnvironmentPaths` (including `local_low = %USERPROFILE%\AppData\LocalLow`), read-only `WindowsRegistryReader`, `detect_installations()`, `build_rules()`. Rust detection uses Steam `SteamPath` (HKCU), `HKLM\SOFTWARE\WOW6432Node\Valve\Steam\InstallPath`, `libraryfolders.vdf` in `steamapps` and `config`, uninstall entries, default folders and custom paths from `settings.json`. Robrun uses uninstall entries, known folders, LocalLow and custom paths. Rules are explicit `(root, patterns, recursive, max_depth, min_age_seconds)` entries. Folder-name variants for Robrun are de-duplicated by case-folded path. Verified non-recursive rules: `robrun_locallow_logs` under `LocalLow\Kefir\<variant>`; `rust_install_root_logs` for `output_log*.txt` in the install root; `rust_install_temp` for `*.webm,*.png,*.jpg,*.jpeg` in `<Rust install>\temp`; `rust_install_logs` for `RustClient_Data\output_log*.txt`.
 - `models.py`: immutable `CleanupCandidate`, `ScanResult`, `CleanupResult`, `BackupRecord`, `RestoreResult`, labels and `format_bytes()`. `CleanerError` derives from `SandboxError`.
-- `service.py`: `CleanerService`. A `scan()` walks only rule roots with `os.scandir`, skipping symlinks/junctions, denied path segments and protected filename words. Candidates store root-relative POSIX paths, file count and size. A synthetic `sandbox_session` candidate previews active/stale temporary profiles; it is expired through `SandboxService.purge_temporary_profiles()`.
-- Cleanup creates `cleaner/transactions/<timestamp>-<id>/manifest.json` with state `in_progress` before moving files. Each file gets `files/<index>/<relative path>`. Same-volume `os.replace` is the fast path; cross-volume uses copy to `.part`, replace, unlink. Per-file OS errors are recorded while other files continue. Unexpected exceptions roll back immediately; process death leaves an `in_progress` manifest for the next start/scan to roll back.
-- Restore reads a `completed` manifest, re-validates roots/relative paths against current rules and refuses to overwrite any existing original path. Conflicts remain backed up. Fully restored transactions become `restored`.
+- `service.py`: `CleanerService`. A `scan()` walks only rule roots with `os.scandir`, skipping symlinks/junctions, denied path segments and protected filename words. Each file is statted once, relative path and size are kept together, parent link checks are cached, and totals are aggregated once. Candidates store root-relative POSIX paths, file count and size. A synthetic `sandbox_session` candidate previews active/stale temporary profiles; it is expired through `SandboxService.purge_temporary_profiles()`.
+- Cleanup creates `cleaner/transactions/<timestamp>-<id>/manifest.json` (microsecond ID) with state `in_progress` before moving files. Each file gets `files/<index:05d>-<basename>`. Same-volume `os.replace` is the fast path; cross-volume uses copy to `.part`, replace, unlink. Per-file OS errors are recorded while other files continue. Unexpected exceptions roll back immediately; process death leaves an `in_progress` manifest for the next start/scan to roll back. After a completed cleanup, backups prune under the shared policy.
+- Restore reads a `completed` manifest, re-validates roots/relative paths against current rules, verifies the backed-up file size against the manifest, and refuses to overwrite any existing original path. Conflicts remain backed up. Fully restored transactions become `restored` and their transaction folder is removed. Restore also prunes under the shared policy.
 - UI: Cleaner page uses `_start_cleaner_job()`. Worker threads only write to a `queue.Queue`; the Tk main thread polls the queue via `after`, so no Tk call happens from worker threads. Scan/clean/restore update the preview, progress bar, backup text and Diagnostics report.
 - Data: `<data dir>/cleaner/transactions/`. Saved profiles, `profile-backups/` and exported bundles are never candidates.
 - Diagnostics: `SandboxApp` attaches `service.cleaner`; `SandboxService.diagnostics_report()` appends the cleaner report. `run_diagnostics` in `cli.py` also attaches a cleaner for the section.

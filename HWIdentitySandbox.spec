@@ -15,9 +15,18 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # The runtime uses only the standard library modules imported by the app.
+    # Excluding unused heavy modules keeps the one-file executable smaller.
+    excludes=[
+        'unittest', 'doctest', 'pydoc', 'pydoc_data', 'test', 'lib2to3',
+        'email', 'http', 'xml', 'xmlrpc', 'html', 'ftplib', 'imaplib',
+        'smtplib', 'poplib', 'nntplib', 'telnetlib', 'webbrowser',
+        'socketserver', 'wsgiref', 'sqlite3', 'multiprocessing', 'concurrent',
+        'venv', 'ensurepip', 'idlelib', 'turtle', 'turtledemo', 'distutils',
+        'setuptools', 'pkg_resources',
+    ],
     noarchive=False,
-    optimize=0,
+    optimize=1,
 )
 
 pyz = PYZ(a.pure)

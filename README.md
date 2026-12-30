@@ -19,12 +19,15 @@ A standalone Windows desktop tool for hardware-identity testing. It shows this c
 | Clear separation | Physical values are in a teal "PHYSICAL HARDWARE / READ-ONLY" card. Simulated values are in an amber "SIMULATED PROFILE / SANDBOX ONLY" card. Export files and logs say the same. |
 | Compatibility checks | Checks Windows/PowerShell availability, Windows edition, Hyper-V service, profile format, physical-value collisions and vTPM readiness. |
 | Diagnostics and errors | Rotating log file, in-app activity log, redacted diagnostic report, and user-facing error dialogs. Corrupt files are quarantined, not deleted. |
-| Game Cleaner | Dedicated Cleaner tab for Rust, Robrun (ROB RUN) and sandbox test data. It detects installations, previews supported leftovers, cleans with automatic backups, restores backups and recovers interrupted cleanups. See [docs/CLEANER.md](docs/CLEANER.md). |
-| Standalone executable | `dist\HWIdentitySandbox.exe`, built with PyInstaller as one windowed file (about 10.8 MB). |
+| Game Cleaner | Dedicated Cleaner tab for Rust, Robrun (ROB RUN) and sandbox test data. It detects installations from Steam, registry and custom paths, previews supported leftovers, cleans with automatic backups, restores backups and recovers interrupted cleanups. See [docs/CLEANER.md](docs/CLEANER.md). |
+| Backup management | Saved-profile backups are checksummed and pruned by age, count and total size. The **Backups...** manager restores or deletes a selected backup, verifies all backups and edits retention limits. Cleaner backups follow the same policy. |
+| Standalone executable | `dist\HWIdentitySandbox.exe`, built with PyInstaller as one windowed file (about 10.6 MB). |
 
 ## Game Cleaner
 
 Open the **Cleaner** tab. The app scans only approved temp, cache, log, crash-dump and sandbox leftover folders for Rust, Robrun (ROB RUN) and the sandbox itself. The tab opens with a preview scan. Select or clear the three options, then click **Clean selected**. Every removed file is stored in a backup that **Restore last backup** can put back. Saved sandbox profiles are never touched.
+
+Rust detection reads Steam's `SteamPath`, `libraryfolders.vdf` in `steamapps` and `config`, uninstall entries and known data folders. Validated real-host rules cover `output_log*.txt` in the Rust install root and downloaded media cache in `<Rust install>\temp` (`*.webm`, `*.png`, `*.jpg`, `*.jpeg`). Custom installation folders for Rust and Robrun can be added in `settings.json` under `custom_game_paths`.
 
 - Cleanup boundaries, supported patterns and backup format: [docs/CLEANER.md](docs/CLEANER.md).
 - Tests, benchmarks and limitations: [docs/QA_REPORT.md](docs/QA_REPORT.md).
@@ -60,8 +63,9 @@ Try it with mock data in a temporary data folder:
 By default the app stores data in `%LOCALAPPDATA%\HWIdentitySandbox`:
 
 ```text
+settings.json            Optional settings: backup retention limits and custom game paths
 profiles\<uuid>.json     Saved profiles (durable)
-profile-backups\<id>.json Automatic backups of saved profiles before edits, deletion and restores
+profile-backups\<id>.json Automatic checksummed backups of saved profiles before edits, deletion and restores
 session\session.json     Temporary profiles for the running test environment
 cleaner\transactions\    Cleaner backup transactions and manifests
 logs\app.log             Rotating diagnostic log (1 MB x 4 files)
@@ -137,10 +141,13 @@ Saved-profile edits and deletion are reversible:
 - **Save changes** backs up the current library file before it writes the edited profile.
 - **Delete** backs up the profile before it removes the library copy. Deleting the profile that is open in the workspace also clears the workspace.
 - **Restore last backup** puts the newest backup back into the library. If that profile exists now, the replaced version is backed up first, so the restore can also be undone. If the profile is open in the workspace, the workspace shows the restored version.
-- Backups are stored in `profile-backups\<id>.json`, separate from saved profiles. The Cleaner does not scan this folder.
+- Backups are stored in `profile-backups\<id>.json`, separate from saved profiles. They are not encrypted and the Cleaner does not scan this folder.
 - If a backup cannot be written, the edit save or delete stops and the library file stays unchanged.
 - Unsaved workspace edits do not change the library or create backups until you click Save changes. Reset on a saved profile clears only the workspace and does not change the library.
-- Profile backups are not encrypted. They stay until a restore uses them, or until you remove files from `profile-backups`.
+- Select **Backups...** to open the backup manager. It lists every backup with profile name, time, reason, size and integrity. Select a backup to **Restore selected** or **Delete selected**, or use **Verify all**. Restore backs up the replaced version first, so the restore can also be undone.
+- Retention limits are shared by saved-profile and Cleaner backups. Defaults are 30 days, 100 backups and 200 MB total. `0` disables one limit. The newest backup is always kept. Limits can be edited in the backup manager or in `settings.json`; expired backups are removed automatically after backup, restore and cleanup, and **Remove expired now** applies limits immediately.
+- Saved-profile backups include a SHA-256 checksum. A restore rejects a checksum mismatch. Backups made by version 1.2.0 have no checksum; they stay readable and show as **Legacy**.
+- `settings.json` also accepts custom game paths: `{"custom_game_paths": {"rust": ["D:\\Games\\Rust"], "robrun": []}}`. Invalid settings fall back to defaults and add a Diagnostics warning.
 
 ### Compatibility
 
@@ -148,8 +155,9 @@ The Compatibility page is read-only. It shows PASS, WARN, FAIL and INFO rows:
 
 - **Windows host**: the app targets Windows.
 - **PowerShell queries**: Windows PowerShell must be available for read-only CIM/WMI queries.
-- **Hyper-V platform**: reports whether Hyper-V is installed and running, whether the Windows edition can include it, and whether the required PowerShell cmdlets are present. A stopped service, missing cmdlets or unchecked status gets a warning, not a failure: the sandbox still works, but the vTPM export needs a running Hyper-V service with its management cmdlets on Pro, Enterprise, Education or Server.
+- **Hyper-V platform**: reports whether the Windows host is Windows 10 or newer, whether virtualization and SLAT are available, whether the Windows edition can include Hyper-V, whether the service is running, and whether all 10 required PowerShell cmdlets are present (the 9 Hyper-V cmdlets plus `New-SelfSignedCertificate`). A stopped service, missing cmdlets, an old Windows build or disabled virtualization gets a warning, not a failure: the sandbox still works, but the vTPM export needs a suitable host.
 - **Administrator rights**: informational. The app needs no admin rights; an exported script needs elevation when you run it.
+- Windows Home has no supported Hyper-V alternative. The vTPM plan stays in the profile and export for use on a Pro, Enterprise, Education or Server host.
 - **Simulated profile** checks: identifier format and uniqueness, collision with available physical values, vTPM plan, and a scope reminder.
 - The **Virtual TPM plan** callout shows whether the current host is ready for Hyper-V. Snapshot details are in the footer; select a row to read the full text.
 
@@ -192,7 +200,7 @@ What the script changes and what it does not:
 | Motherboard serial, SMBIOS UUID, storage serials, machine ID, computer name | Listed in `profile.json` only | Not changed |
 | Network | Internal switch only (isolated) | Existing host networks not changed |
 
-The generated script is ASCII-only and is syntax-checked with the Windows PowerShell parser in the test suite. It refuses to reuse an existing switch unless its type is Internal. The development machine for version 1.1.0 runs Windows 11 Home without Hyper-V, so the script was **not executed** there. Validate it on a Hyper-V-capable test host before relying on it. See [docs/HYPERV_VTPM.md](docs/HYPERV_VTPM.md).
+The generated script is ASCII-only and is syntax-checked with the Windows PowerShell parser in the test suite. It refuses to reuse an existing switch unless its type is Internal. The development machine runs Windows 11 Home without Hyper-V, so the script was **not executed** there. Validate it on a Hyper-V-capable test host before relying on it. See [docs/HYPERV_VTPM.md](docs/HYPERV_VTPM.md).
 
 ## Architecture at a glance
 
@@ -231,7 +239,8 @@ packaging/
 src/hw_identity_sandbox/
   cli.py, __main__.py           Argument parsing, GUI launch, headless modes
   service.py                    Application state and workflows
-  store.py                      Atomic JSON storage, session state, instance lock
+  settings.py                   Backup retention policy and custom game paths
+  store.py                      Atomic JSON storage, backups, session state, instance lock
   models.py                     Profile/TpmConfig models and validation
   generator.py                  Random simulated profile generation
   inventory.py                  Read-only CIM inventory, mock provider
@@ -243,7 +252,8 @@ src/hw_identity_sandbox/
   errors.py                     User-facing error types
   ui/app.py, ui/theme.py        Tkinter interface and palette
 tests/                          unittest suite with mocks and temp folders
-scripts/                        build.ps1, build.bat, test.ps1
+scripts/                        build.ps1, build.bat, test.ps1, benchmark.py
+CHANGELOG.md                    Version history
 docs/                           Architecture, testing, vTPM notes, AI handover, screenshots
 dist/HWIdentitySandbox.exe      Built standalone executable
 ```
@@ -299,19 +309,16 @@ The workspace root also contains an unrelated `rust-monitor/` folder that was pr
 
 ## Verification status
 
-At version 1.2.0 (2026-12-29):
+At version 1.3.0 (2026-12-30):
 
-- **125 automated tests pass** with mock hardware data, mock game folders and temporary folders (`Ran 125 tests ... OK`).
-- Saved profiles are now backed up automatically before Save changes and Delete, and **Restore last backup** restores the newest backup from the Saved profiles page. Tests cover store round trips, service edit/delete restore chains, backup-failure protection and the Saved-page restore path. A restore backs up the replaced version first, so it can be undone. Existing versions are in `profile-backups\<id>.json`; the Cleaner never scans them. The new Saved-page controls were exercised in the Tk UI smoke test but were not visually reviewed in the built window.
-- Build 1.2.0: `scripts\build.ps1` ran all 125 tests and rebuilt `dist\HWIdentitySandbox.exe` (11,277,338 bytes, version 1.2.0, unsigned). `--version` returned `Hardware Identity Sandbox 1.2.0`. Headless `--mock-inventory --diagnostics --report-out` returned exit 0, reported `Build mode: frozen executable`, and listed `Saved-profile backups: 0` and the `profile-backups` folder in `[Storage]`.
-- vTPM readiness now requires the Hyper-V management service to be running and the 9 Hyper-V cmdlets used by the exported script to be present. Stopped services, missing cmdlets and unchecked cmdlet status are not ready. Tests cover stopped, missing-cmdlet, unchecked and ready hosts.
-- Robrun's real layout was checked read-only on this host: Steam install `Rob Run`, logs in `%USERPROFILE%\AppData\LocalLow\Kefir\ROB RUN`. Rules now target only the Unity log files there. A read-only scan listed 2 log files (685,875 bytes); no real game file was cleaned.
-- The Cleaner was exercised in the built executable with a temporary fixture: scan, one-click clean with backup, automatic preview refresh and full restore worked in the real window. See [docs/QA_REPORT.md](docs/QA_REPORT.md).
-- Local benchmark (4,001 files, 3 runs): scan median about 0.9 s, clean + backup about 1.7-2.0 s, restore about 2.0 s, packaged GUI window ready about 0.65 s, GUI peak working set about 47 MB, executable 10.75 MB. Revo Uninstaller was not installed, so no comparison was measured.
-- The generated provisioning script parses successfully with the Windows PowerShell language parser, for both vTPM enabled and disabled profiles. It was not executed here.
-- The real read-only provider was run on the development computer (Windows 11 Home, build 26300): 9 of 11 physical rows were available, `Win32_Tpm` returned "Access denied" without elevation, and the host check correctly reported that Windows Home lacks Hyper-V.
-- The built `dist\HWIdentitySandbox.exe` was launched with `--mock-inventory` in a temporary data folder. The real window was inspected: generate, save, rename display, vTPM toggle state, navigation, compatibility selection, diagnostics scrollbars and clean close all worked. A forced stop left a stale temporary profile, which was logged as expired on the next launch.
-- Not verified here: actual Hyper-V VM creation, vTPM enablement inside a guest, and behaviour on a Hyper-V-capable host. Those need a Windows Pro/Enterprise/Education/Server test machine.
+- **147 automated tests pass** with mock hardware data, mock game folders and temporary folders (`Ran 147 tests ... OK`). Static check `ruff --select F,E9` passes.
+- Backup management is covered by tests: checksum creation and verification, legacy backups, checksum mismatch rejection, retention by age/count/size, newest-backup protection, automatic pruning after backup and restore, selected restore, delete, policy validation and the Backups manager dialog.
+- Build 1.3.0: `scripts\build.ps1` ran all 147 tests and rebuilt `dist\HWIdentitySandbox.exe` (10.56 MB, version 1.3.0, unsigned). `--version` returned `Hardware Identity Sandbox 1.3.0`. Headless `--mock-inventory --diagnostics --report-out` returned exit 0 and included `Build mode: frozen executable`, backup policy/storage/integrity lines and vTPM readiness detail.
+- The final executable was inspected in a real window at 1280x860, 100% scaling. The **Backups...** dialog, status line, selection buttons, **Verify all** (`4 verified, 0 legacy, 0 failed`), Saved profiles, Compatibility and Diagnostics pages were checked. The Cleaner fixture run cleaned and restored 2 fixture files (3.0 KB) and removed the restored backup folder.
+- Real read-only scan on this host: detected Rust at `C:\Program Files (x86)\Steam\steamapps\common\Rust` from the uninstall entry, with `output_log.txt` (34 KB) and `temp` downloaded media cache (101 files, 45.2 MB). Robrun LocalLow logs: 2 files (669.8 KB). No real game file was cleaned.
+- Host readiness on the real host: edition `Core`, Hyper-V `NotInstalled`, 9 of 10 required cmdlets missing (`New-SelfSignedCertificate` is present), not ready.
+- Benchmark (4,001 files, median of 3 runs): scan 933.8 ms, clean + backup 1,500.8 ms, restore 1,543.3 ms; scan allocation peak 0.41 MB. Packaged GUI window ready 670.9 ms, GUI peak working set 47.2 MB, headless diagnostics 961.8 ms and 36.5 MB, executable 10.56 MB. Revo Uninstaller was not installed, so no comparison was measured.
+- Not verified here: actual Hyper-V VM creation, vTPM enablement inside a guest, Windows 10 or Pro/Enterprise hosts, elevated physical TPM queries, visual inspection above 100% scaling, and non-English Windows. Those need suitable test machines.
 
 Detailed results and a manual verification checklist are in [docs/TESTING.md](docs/TESTING.md).
 
@@ -319,19 +326,21 @@ Detailed results and a manual verification checklist are in [docs/TESTING.md](do
 
 - Simulated motherboard serial, SMBIOS UUID, storage serials, machine ID and computer name are sandbox/manifest values. They are not injected into the host or into a guest OS. Only static MAC addresses and vTPM are applied by the optional Hyper-V script, and only inside a new VM.
 - The app does not import external profile files. Profiles are created by the generator or edited through name and vTPM controls. Corrupt or hand-modified files that fail validation are quarantined.
-- Saved-profile edits and deletion create automatic backups in `profile-backups`, and **Restore last backup** on the Saved profiles page restores the newest one. Resetting a saved profile clears only the workspace; it has no undo because the library copy stays. Profile backups are not encrypted and are not pruned automatically.
+- Saved-profile backups are plain JSON and are not encrypted. Retention limits are applied automatically, but **0** disables a limit and lets backups grow until removed. Resetting a saved profile clears only the workspace; it has no undo because the library copy stays.
 - The app is single-instance per data folder. A second instance pointed at the same folder gets an explanatory error.
 - Hardware inventory needs Windows PowerShell and CIM access. Some firmware values are placeholders or missing; some queries, such as `Win32_Tpm`, may be denied without elevation.
-- The UI was visually reviewed at 100% scaling on a 1280x860 window. Scaling code exists for higher DPI values, but those were not visually checked.
+- The UI was visually reviewed at 100% scaling on a 1280x860 window. A programmatic layout test covers 150% scaling, but higher DPI values were not visually checked.
 - The executable is unsigned and has no installer or auto-update.
-- vTPM provisioning is tailored to Hyper-V. Other virtualisation products are not implemented; the `TpmConfig.backend` field exists so a future provider can be added.
-- Cleaner cleanup rules are conservative. Robrun support covers `Robrun`, `Rob Run`, `ROB RUN` and `ROBRUN` folders, matching uninstall entries and Unity logs under `LocalLow\Kefir\ROB RUN` (verified read-only on one Steam install). Only logs there are targeted; settings, saves, `Media`, `Sentry` and game install files stay protected. Real Rust/Robrun installations were not cleaned during QA.
+- vTPM provisioning is tailored to Hyper-V. Windows Home has no supported Hyper-V alternative. Other virtualisation products are not implemented; the `TpmConfig.backend` field exists so a future provider can be added.
+- Cleaner cleanup rules are conservative. Custom game folders are configured in `settings.json`; there is no folder-picker dialog. Robrun support covers `Robrun`, `Rob Run`, `ROB RUN` and `ROBRUN` folders, uninstall entries and direct logs under `LocalLow\Kefir\ROB RUN`. Only direct logs there are targeted; settings, saves, `Media`, `Sentry` and game install files stay protected. Real Rust/Robrun installations were not cleaned during QA.
 - Revo Uninstaller is not installed on the development machine. No side-by-side performance or manual-interaction comparison was measured, so no claim is made.
-- Cleaner backups are not encrypted and are kept until the user removes old `cleaner\transactions` folders.
+- Cleaner backups are not encrypted. They are pruned by the shared retention policy; a backup with restore conflicts stays until the user resolves them.
+- Session recovery expires stale temporary profiles and reports notes; it does not resume an interrupted editing session.
 
 ## Documentation map
 
 - [README.md](README.md) - this guide.
+- [CHANGELOG.md](CHANGELOG.md) - version history and release notes.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) - components, data flow, state model, storage schemas, safety boundaries, extension points.
 - [docs/HYPERV_VTPM.md](docs/HYPERV_VTPM.md) - virtual TPM design, exact script behaviour, requirements, assumptions and verification gaps.
 - [docs/TESTING.md](docs/TESTING.md) - test strategy, commands, results and manual checks.

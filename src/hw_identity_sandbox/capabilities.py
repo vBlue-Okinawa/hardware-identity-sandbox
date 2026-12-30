@@ -15,6 +15,8 @@ from .errors import ProviderError
 from .models import utc_now
 from .powershell import CommandRunner, run_powershell_json
 
+# PowerShell cmdlets used by the exported provisioning script. The last item
+# creates the certificate key protector and is not part of the Hyper-V module.
 HYPERV_REQUIRED_CMDLETS = (
     "Get-VM",
     "New-VM",
@@ -25,6 +27,7 @@ HYPERV_REQUIRED_CMDLETS = (
     "Set-VMNetworkAdapter",
     "Set-VMKeyProtector",
     "Enable-VMTPM",
+    "New-SelfSignedCertificate",
 )
 
 CAPABILITY_SCRIPT = r"""
@@ -169,18 +172,34 @@ class HostCapabilities:
         return self.hyperv_cmdlets_missing == ()
 
     @property
+    def windows_build_supported(self) -> bool:
+        """Windows 10 (build 10240) or newer. Unknown builds are not rejected."""
+        try:
+            return int(self.build) >= 10240 if self.build else True
+        except (TypeError, ValueError):
+            return True
+
+    @property
+    def cpu_virtualization_ready(self) -> bool:
+        """False only when firmware virtualization or SLAT is explicitly unavailable."""
+        return self.virtualization_firmware_enabled is not False and self.slat_supported is not False
+
+    @property
     def vtpm_host_ready(self) -> bool:
         """Whether the exported vTPM plan can run now without host changes first.
 
         A missing cmdlet result (None) means the cmdlets were not checked, so the
-        host is not reported ready.
+        host is not reported ready. Explicitly disabled CPU virtualization or
+        SLAT blocks Hyper-V guests and is also reported as not ready.
         """
         return (
             self.is_windows
             and self.powershell_available
+            and self.windows_build_supported
             and self.hyperv_running
             and self.edition_supports_hyperv is True
             and self.hyperv_cmdlets_missing == ()
+            and self.cpu_virtualization_ready
         )
 
     @property
@@ -249,6 +268,53 @@ def normalize_capability_payload(payload: dict[str, Any]) -> HostCapabilities:
         errors=_error_list(payload.get("errors")),
         mock=False,
     )
+
+
+def vtpm_readiness_reason(host: HostCapabilities) -> str:
+    """Plain-language reason why the vTPM plan is or is not ready on this host."""
+    if host.vtpm_host_ready:
+        return (
+            "Hyper-V is running with the required PowerShell cmdlets. "
+            "The exported vTPM plan can run on this host."
+        )
+    if not host.is_windows:
+        return "Virtual TPM provisioning needs a Windows host with Hyper-V."
+    if not host.powershell_available:
+        return "Windows PowerShell is not available, so host readiness could not be checked."
+    if not host.windows_build_supported:
+        return "This Windows build is older than Windows 10. Hyper-V vTPM export needs Windows 10 or newer."
+    if host.edition_supports_hyperv is False:
+        return (
+            "This Windows edition does not include Hyper-V. The vTPM plan stays in the profile and export; "
+            "run the exported script on a Pro, Enterprise, Education, or Server host. "
+            "There is no supported Hyper-V alternative on Windows Home."
+        )
+    if not host.hyperv_installed:
+        return (
+            "Hyper-V is not installed on this host. The vTPM plan stays in the profile and export; "
+            "enable Hyper-V before you run the exported script."
+        )
+    if host.hyperv_service != "Running":
+        return (
+            f"Hyper-V is installed, but its management service is not running (state: {host.hyperv_service}). "
+            "Start the Hyper-V Virtual Machine Management service (vmms) before you run the exported script."
+        )
+    if host.hyperv_cmdlets_missing is None:
+        return (
+            "Hyper-V is running, but the required PowerShell cmdlets were not checked. "
+            "Refresh host checks before you run the exported script."
+        )
+    if host.hyperv_cmdlets_missing:
+        return (
+            "Hyper-V is running, but required PowerShell cmdlets are missing: "
+            f"{', '.join(host.hyperv_cmdlets_missing)}. "
+            "Install the Hyper-V management tools before you run the exported script."
+        )
+    if host.virtualization_firmware_enabled is False:
+        return "CPU virtualization is disabled in firmware (BIOS/UEFI). Enable it before running Hyper-V."
+    if host.slat_supported is False:
+        return "Second Level Address Translation (SLAT) is not reported by this CPU. Hyper-V needs SLAT."
+    return "Hyper-V is not ready on this host. The vTPM plan stays in the profile and export."
 
 
 def fallback_capabilities(message: str) -> HostCapabilities:

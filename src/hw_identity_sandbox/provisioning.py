@@ -86,8 +86,10 @@ if (-not (Test-IsAdministrator)) {
 if (-not (Get-Service -Name vmms -ErrorAction SilentlyContinue)) {
     throw 'The Hyper-V Virtual Machine Management service (vmms) was not found. Enable Hyper-V first.'
 }
-if (-not (Get-Command -Name New-VM -ErrorAction SilentlyContinue)) {
-    throw 'The Hyper-V PowerShell module was not found. Enable Hyper-V first.'
+$requiredCommands = @('Get-VM','New-VM','Get-VMSwitch','New-VMSwitch','Add-VMNetworkAdapter','Get-VMNetworkAdapter','Set-VMNetworkAdapter','Set-VMKeyProtector','Enable-VMTPM','New-SelfSignedCertificate')
+$missingCommands = @($requiredCommands | Where-Object { -not (Get-Command -Name $_ -ErrorAction SilentlyContinue) })
+if ($missingCommands.Count -gt 0) {
+    throw ("Required PowerShell cmdlets were not found: " + ($missingCommands -join ', ') + '. Enable Hyper-V and its management tools first.')
 }
 if (Get-VM -Name $VMName -ErrorAction SilentlyContinue) {
     throw "A Hyper-V VM named '$VMName' already exists. Choose a different -VMName."

@@ -1,12 +1,13 @@
 # Virtual TPM and Hyper-V export
 
-Version 1.2.0, 2026-12-29. This document covers the vTPM plan, the exported script, its host requirements, and the verification gap on the development machine.
+Version 1.3.0, 2026-12-30. This document covers the vTPM plan, the exported script, its host requirements, and the verification gap on the development machine.
 
 ## What "virtual TPM support" means here
 
 - Every simulated profile contains `TpmConfig(enabled, backend="hyper-v", version="2.0", key_protector="certificate")`. The UI can enable or disable it.
 - The app **plans** a virtual TPM. It does not enable a host vTPM, call Hyper-V, create certificates, write to the host TPM, or change firmware.
-- Compatibility checks report whether Hyper-V is installed and running, whether the Windows edition supports it, and whether the required Hyper-V PowerShell cmdlets are present. `vtpm_host_ready` means the exported script should run on this host without enabling Windows features first: supported edition, `vmms` service `Running`, and all required cmdlets found. Stopped service, missing cmdlets or unchecked cmdlet status are not ready.
+- Compatibility checks report whether the host is Windows 10 or newer, whether virtualization and SLAT are available, whether Hyper-V is installed and running, whether the Windows edition supports it, and whether the required PowerShell cmdlets are present. `vtpm_host_ready` means the exported script should run on this host without enabling Windows features first: Windows 10 or newer, CPU virtualization and SLAT not explicitly unavailable, supported edition, `vmms` service `Running`, and all 10 required cmdlets found. Stopped service, missing cmdlets, unchecked cmdlet status, an old build or disabled virtualization/SLAT are not ready. `vtpm_readiness_reason()` gives the specific reason.
+- Windows Home has no supported Hyper-V alternative. On Home, the vTPM plan stays in the profile and export for use on a suitable host.
 - Exporting a VM bundle writes `profile.json`, `provision-hyperv.ps1` and `README.txt`. The user then reviews and runs the script in an elevated Windows PowerShell on a Hyper-V host.
 
 This keeps all host changes explicit, reviewable and separate from the app.
@@ -15,8 +16,8 @@ This keeps all host changes explicit, reviewable and separate from the app.
 
 - Windows 10 or 11 Pro, Enterprise or Education, or Windows Server with the Hyper-V role enabled. Windows Home does not include Hyper-V.
 - Hyper-V Virtual Machine Management service (`vmms`) installed and running.
-- Hyper-V PowerShell module with the required cmdlets: `Get-VM`, `New-VM`, `Get-VMSwitch`, `New-VMSwitch`, `Add-VMNetworkAdapter`, `Get-VMNetworkAdapter`, `Set-VMNetworkAdapter`, `Set-VMKeyProtector`, `Enable-VMTPM`.
-- Windows PowerShell 5.1 or later (for `New-SelfSignedCertificate -Type DocumentEncryptionCert`).
+- Required PowerShell cmdlets (10 total): `Get-VM`, `New-VM`, `Get-VMSwitch`, `New-VMSwitch`, `Add-VMNetworkAdapter`, `Get-VMNetworkAdapter`, `Set-VMNetworkAdapter`, `Set-VMKeyProtector`, `Enable-VMTPM` and `New-SelfSignedCertificate`.
+- Windows PowerShell 5.1 or later (for `New-SelfSignedCertificate -Type DocumentEncryptionCert`). The preflight checks this cmdlet as well; Windows PowerShell 5.1 on supported Windows versions provides it.
 - An elevated shell.
 - Enough disk space for the new VM under `ProgramData\HWIS\VMs` and a free internal switch name (default `HWIS-Isolated`).
 - No host TPM is required for the certificate-based protector. The host TPM is not used or changed by the script.
@@ -37,7 +38,7 @@ Parameters:
 Steps, in order:
 
 1. `Test-IsAdministrator` (WindowsPrincipal check). Throw if not elevated.
-2. Check `vmms` service and the `New-VM` command. Throw with a clear message if Hyper-V is not enabled.
+2. Check the `vmms` service and all 10 required cmdlets. Throw with a clear message listing the missing cmdlets if the host is not ready.
 3. Check `Get-VM -Name $VMName`. Throw if it already exists. There is no overwrite or automatic delete.
 4. Create or reuse an **internal** switch (`New-VMSwitch -SwitchType Internal`). Internal switches are isolated from external networks.
 5. Create the VM folder if missing.
@@ -74,7 +75,7 @@ The certificate remains in `Cert:\LocalMachine\My`; the backup PFX is for recove
 {
   "bundle_type": "hwis.profile-bundle",
   "bundle_schema": 1,
-  "exported_by": "Hardware Identity Sandbox 1.0.0",
+  "exported_by": "Hardware Identity Sandbox 1.3.0",
   "exported_at": "UTC ISO-8601",
   "notice": "SIMULATED DATA ONLY. ...",
   "provisioning_script": {
@@ -131,7 +132,8 @@ To remove the test VM later, remove it with Hyper-V tools yourself after confirm
 The development computer is Windows 11 Home (build 26300) without Hyper-V and without the Hyper-V PowerShell module. Therefore:
 
 - Verified: the generated script parses without syntax errors using `[System.Management.Automation.Language.Parser]::ParseFile` for both vTPM enabled and disabled profiles (automated tests). This does not execute the script.
-- Verified: the script is ASCII, contains the expected parameter/cmdlet names, rejects existing VM names, and the manifest contains no physical identifiers.
+- Verified: the script is ASCII, contains the expected parameter/cmdlet names, checks all 10 required cmdlets before changing anything, rejects existing VM names, and the manifest contains no physical identifiers.
+- Real host check (1.3.0): the capability script reported edition `Core`, Hyper-V `NotInstalled`, 9 of 10 required cmdlets missing (`New-SelfSignedCertificate` is present), and `vtpm_host_ready=False`.
 - Not verified here: actual execution of `New-VM`, static MAC assignment, `New-SelfSignedCertificate`, `Set-VMKeyProtector`, `Enable-VMTPM`, guest start, or recovery from the PFX backup. Those require a Hyper-V-capable test host.
 
 Before claiming full vTPM support in a release, run the manual steps on a Hyper-V host and record the results in `docs/TESTING.md` and `docs/AI_HANDOVER.md`. If any cmdlet differs by Windows version, update `_PROVISION_TEMPLATE`, tests and this document together. Keep the certificate-based approach; do not switch to a host-TPM key protector without an explicit, user-requested design change.

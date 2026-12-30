@@ -1,19 +1,19 @@
 # AI handover
 
-Version 1.2.0, 2026-12-29. Read this after `AGENTS.md` and before making changes. It records the current state, hard constraints, verified facts and the next useful work.
+Version 1.3.0, 2026-12-30. Read this after `AGENTS.md` and before making changes. It records the current state, hard constraints, verified facts and the next useful work.
 
 ## 1. Current status
 
-- Project is complete for version 1.2.0 and builds a standalone executable.
-- `dist\HWIdentitySandbox.exe` (11,277,338 bytes, version 1.2.0, windowed one-file, unsigned) builds successfully with `scripts\build.ps1`.
-- **125 automated tests pass** with mock providers and temporary folders.
-- Saved-profile edits and deletion now create automatic backups under `<data_dir>/profile-backups/`. `SandboxService.restore_profile_backup(backup_id=None)` restores the newest backup (or a selected one), backs up any replaced version first, and updates the workspace when the same saved profile is open. The Saved profiles page has **Restore last backup**. Backup failure aborts the edit save or delete.
-- vTPM readiness now requires the Hyper-V service to be `Running` and all 9 required Hyper-V cmdlets to be present. Stopped service, missing cmdlets and unchecked cmdlet status are not ready in `HostCapabilities.vtpm_host_ready`, compatibility checks, UI callout and diagnostics.
+- Project is complete for version 1.3.0 and builds a standalone executable.
+- `dist\HWIdentitySandbox.exe` (10.56 MB, version 1.3.0, windowed one-file, unsigned) builds successfully with `scripts\build.ps1`; exact byte size is in the final `docs/QA_REPORT.md` section 10 and `docs/benchmark-results.json` records 10.56 MB.
+- **147 automated tests pass** with mock providers and temporary folders. The full suite passed 12 consecutive runs after the Tk cleanup fix.
+- Shared settings live in `<data_dir>/settings.json`: backup retention (default 30 days / 100 backups / 200 MB, 0 disables one limit, newest always kept) and custom Rust/Robrun paths. Saved-profile and Cleaner backups prune automatically after backup, restore and cleanup.
+- Saved-profile backups include `profile_sha256`; restore rejects a mismatch. Legacy 1.2.0 backups without a checksum stay readable and show as `Legacy`. The **Backups...** manager on Saved profiles lists backups, restores or deletes the selected backup, runs **Verify all**, edits retention limits and runs **Remove expired now**. Backup failure still aborts the edit save or delete.
+- vTPM readiness requires a running Hyper-V service, all 10 required cmdlets (including `New-SelfSignedCertificate`), Windows 10 or newer, and firmware virtualization/SLAT not explicitly unavailable. `vtpm_readiness_reason(host)` is the single reason text used by the UI, compatibility checks and diagnostics. Home edition has no supported Hyper-V alternative.
 - Real read-only CIM/capability scripts were run on the development machine and degrade cleanly.
-- The built executable was launched with mock data and inspected in a real window; all five pages and the main workflows were exercised, including the Cleaner scan/clean/restore cycle with a fixture. Screenshots for the original pages are in `docs/screenshots/`.
-- Game Cleaner added for Rust, Robrun (ROB RUN) and sandbox data. Rules, backup format and limitations are in `docs/CLEANER.md`; QA report in `docs/QA_REPORT.md`.
-- Robrun's real layout was verified read-only on the development host in 1.1.1: install `Steam\steamapps\common\Rob Run`, Unity logs under `%USERPROFILE%\AppData\LocalLow\Kefir\ROB RUN`. Only direct log files there are allow-listed; `settings`, `player_prefs`, `Media`, `Sentry` and install files are excluded. No real game file was cleaned.
-- Hyper-V provisioning is **export-only and not runtime-verified**. The dev machine is Windows 11 Home without Hyper-V. The generated script was syntax-parsed, not executed.
+- The built executable was launched with mock data and inspected in a real window; all five pages, the Backups manager and the Cleaner scan/clean/restore fixture cycle were exercised. The first Backups review found the status line clipped; the dialog was increased to 900x660 and re-reviewed in the rebuilt executable. Screenshots in `docs/screenshots/` are from earlier builds; the Backups dialog is not yet in a saved screenshot.
+- Game Cleaner covers Rust, Robrun (ROB RUN) and sandbox data. Rust detection reads Steam's `SteamPath`, registry install path, `libraryfolders.vdf` in `steamapps` and `config`, uninstall entries, known folders and custom settings paths. Host-verified Rust rules cover non-recursive install-root `output_log*.txt` and `<Rust install>\temp` media (`*.webm`, `*.png`, `*.jpg`, `*.jpeg`). Robrun keeps the non-recursive `LocalLow\Kefir\<variant>` log rule. Rules, backup format and limitations are in `docs/CLEANER.md`; QA report is `docs/QA_REPORT.md`.
+- Hyper-V provisioning is **export-only and not runtime-verified**. The dev machine is Windows 11 Home without Hyper-V. The generated script was syntax-parsed, not executed. The real host reports 9 of 10 required cmdlets missing (`New-SelfSignedCertificate` present).
 
 ## 2. Hard constraints (do not violate)
 
@@ -32,16 +32,17 @@ Version 1.2.0, 2026-12-29. Read this after `AGENTS.md` and before making changes
 | Path | Purpose |
 |---|---|
 | `src/hw_identity_sandbox/service.py` | The state owner. Start here to understand behavior. |
-| `src/hw_identity_sandbox/store.py` | Atomic JSON storage, saved-profile backups/restore, temp session, corrupt-file quarantine, instance lock. |
+| `src/hw_identity_sandbox/settings.py` | `BackupPolicy`, `AppSettings`, atomic load/save of `<data_dir>/settings.json`, validation warnings. |
+| `src/hw_identity_sandbox/store.py` | Atomic JSON storage, checksummed saved-profile backups/verify/delete/prune/restore, temp session, corrupt-file quarantine, instance lock. |
 | `src/hw_identity_sandbox/models.py` | Immutable `HardwareProfile`, `TpmConfig`, validation rules. |
 | `src/hw_identity_sandbox/generator.py` | Random generation with physical-collision filtering. |
 | `src/hw_identity_sandbox/inventory.py` | `INVENTORY_SCRIPT` and normalization; mock provider. |
 | `src/hw_identity_sandbox/capabilities.py` | `CAPABILITY_SCRIPT`, edition/Hyper-V logic; mock provider. |
 | `src/hw_identity_sandbox/compatibility.py` | PASS/WARN/FAIL/INFO report. |
 | `src/hw_identity_sandbox/provisioning.py` | Bundle manifest, `_PROVISION_TEMPLATE`, README, `export_bundle`. |
-| `src/hw_identity_sandbox/cleaner/` | Game Cleaner package: `detector.py` (targeted detection + allow-listed rules), `models.py` (dataclasses/formatting), `service.py` (scan, transactional backup clean, restore, interrupted recovery, report). |
-| `src/hw_identity_sandbox/ui/app.py` | Tkinter window. Thin over the services. Cleaner workers use a queue; they never call Tk from worker threads. |
-| `tests/` | 125 tests. See `docs/TESTING.md` for the map. |
+| `src/hw_identity_sandbox/cleaner/` | Game Cleaner package: `detector.py` (targeted detection + allow-listed rules), `models.py` (dataclasses/formatting), `service.py` (scan, flat backup clean, restore with size check, pruning, interrupted recovery, report). |
+| `src/hw_identity_sandbox/ui/app.py` | Tkinter window. Thin over the services. Cleaner workers use a queue; they never call Tk from worker threads. Includes the Backups manager dialog. |
+| `tests/` | 147 tests. See `docs/TESTING.md` for the map. |
 | `scripts/build.ps1`, `scripts/test.ps1`, `scripts/benchmark.py` | Reproducible build, test and benchmark. |
 | `docs/` | Architecture, vTPM notes, cleaner rules, QA report, testing, handover, benchmark JSON, screenshots. |
 | `packaging/launcher.py` | **Required** PyInstaller entry point (absolute import). |
@@ -78,7 +79,8 @@ The local build environment is `.venv` with Python 3.12.10 and PyInstaller 6.22.
 ## 5. Behavior contract
 
 - **Temporary profile**: stored only in `session/session.json`. Expires on Restart, Shut down, app close, or when a stale session is found at startup. Never listed in Saved profiles.
-- **Saved profile**: stored in `profiles/<uuid>.json`. Survives restarts and shutdowns. Edits to name or vTPM mark it dirty; Save changes is required to persist. Save changes backs up the old file first. Delete backs up the profile first. Backups live in `profile-backups/<id>.json` and are never scanned by saved-profile listing or the Cleaner. Restore writes the newest (or selected) backup, backs up any replaced current version, and removes only the used backup file after a successful write.
+- **Saved profile**: stored in `profiles/<uuid>.json`. Survives restarts and shutdowns. Edits to name or vTPM mark it dirty; Save changes is required to persist. Save changes backs up the old file first. Delete backs up the profile first. Backups live in `profile-backups/<id>.json`, include `profile_sha256`, and are never scanned by saved-profile listing or the Cleaner. Restore verifies the checksum when present, backs up any replaced current version, removes only the used backup file after a successful write and prunes under the shared policy. Legacy backups without a checksum stay readable as `Legacy`.
+- **Backup policy and settings**: `settings.json` holds `backups` limits and `custom_game_paths`. `0` disables one limit; the newest backup is always kept. Invalid values fall back to defaults with warnings. The Backups manager edits limits through `SandboxService.update_backup_policy`.
 - **Workspace**: shows at most one profile. Only one temp draft is kept. Reset on a saved profile clears the workspace only; the library copy stays. Delete in Saved profiles removes the library copy (and clears the workspace if open); the backup allows restore. Restoring a saved profile that is open in the workspace replaces the workspace version and clears the dirty flag. If the workspace has unsaved edits for that profile, the UI asks first.
 - **Environment**: starts on app launch. Shut down disables profile actions until Start environment. Restart opens a fresh session. `service.close()` is idempotent and releases lock and log files.
 - **Generation**: uses `SystemRandom` by default; seeded RNG only in tests. Rejects any value that normalizes equal to a physical value or repeats inside the profile. Two storage serials and two MACs per generated profile.
@@ -96,31 +98,48 @@ The local build environment is `.venv` with Python 3.12.10 and PyInstaller 6.22.
 6. **Tcl/Tk after callbacks after destroy**: cancel `_initial_refresh_id` in UI tests; the background worker catches errors when posting `_finish` to a closed window.
 7. **Mock vs screenshot honesty**: all screenshots use mock data. The title bar says "Mock data" and the UI subtitle says mock. Keep that.
 8. **Quarantine, not delete**: corrupt files are renamed with `.corrupt-<stamp>` and skipped. Do not change to silent deletion without user approval.
-9. **`service.delete_saved` ID handling**: it calls `uuid.UUID(...)` directly. Invalid IDs raise `ValueError`, not `SandboxError`. UI only passes valid IDs. If import/new callers are added, wrap invalid IDs in `ValidationError`.
+9. **`service.delete_saved` ID handling**: invalid IDs now raise `ValidationError` from `delete_saved`; keep that wrapping when editing the method.
 10. **`Diagnostics` save errors**: `save_diagnostics_report` catches `SandboxError` and `OSError`; unexpected encoding errors are unlikely because text is plain.
+11. **Tk Variables must be collected on the main thread**: `tkinter.Variable.__del__` calls Tcl. If a cleaner worker thread triggers garbage collection of old Tk variables, the Tcl call blocks and the worker never finishes. The UI smoke test destroys the app, clears `self.app`, deletes the local reference and runs `gc.collect()` on the main thread. Keep that cleanup. The production app has one root alive for its lifetime; do not create/destroy Tk roots inside worker threads.
+12. **Backups dialog height**: Treeview requested height plus fixed rows can clip the last packed widget. The dialog uses 900x660 with a 7-row tree and minimum 760x590. Re-check at 100% scaling if you add rows.
+13. **Cleaner queue ordering**: `_on_cleaner_scan`, `_on_cleaner_clean` and `_on_cleaner_restore` start the worker job before progress/render updates, and `_start_cleaner_job` catches handler exceptions and clears `_cleaner_busy`. Preserve this; otherwise a cosmetic exception leaves the page locked in a busy state.
 
 ## 7. What was verified (and how)
 
-- 125 unit tests, mock providers only, temporary folders: pass. Build 1.2.0 and headless diagnostics pass (`--version` = `Hardware Identity Sandbox 1.2.0`, exit 0, backup lines in `[Storage]`).
-- PowerShell parser check of exported script, vTPM on and off: pass (parse only, no execution).
-- Real provider diagnostics on the dev host: pass. 11 rows, 9 available; `Win32_Tpm` access denied without elevation; Windows 11 Home / no Hyper-V correctly warned.
-- Built exe launched with mock data and real window review: startup, generate, save, saved page details, compatibility summary and row selection, diagnostics with scrollbars, clean close; stale-session expiry after a forced stop. Screenshots saved under `docs/screenshots/`.
-- Build script run end-to-end (tests + PyInstaller): pass. Final 1.2.0 exe size 11,277,338 bytes.
+- 147 unit tests, mock providers only, temporary folders: pass (12 consecutive full-suite runs after the Tk cleanup fix). Static `ruff --select F,E9` passes. Build 1.3.0 and headless diagnostics pass (`--version` = `Hardware Identity Sandbox 1.3.0`, exit 0, backup policy/storage/integrity and vTPM readiness lines present).
+- PowerShell parser check of exported script, vTPM on and off: pass (parse only, no execution). The generated and exported script preflight now checks all 10 required cmdlets.
+- Real provider diagnostics on the dev host: pass. 11 rows, 9 available; `Win32_Tpm` access denied without elevation; Windows 11 Home / no Hyper-V correctly warned; 9 of 10 required cmdlets missing (`New-SelfSignedCertificate` present); `vtpm_host_ready=False`.
+- Built 1.3.0 exe launched with mock data and inspected in a real window: Workspace, Saved profiles, Backups manager (list, select, Verify all, retention fields, visible status line after height fix), Cleaner fixture clean/restore (2 files, 3.0 KB), Compatibility and Diagnostics pages, clean close. Screenshots saved under `docs/screenshots/` are from earlier builds.
+- Real host read-only Cleaner scan: Rust at `C:\Program Files (x86)\Steam\steamapps\common\Rust` with install-root `output_log.txt` (34 KB) and `temp` media cache (101 files, 45.2 MB); Robrun LocalLow logs 2 files (669.8 KB). No real file was cleaned.
+- Benchmark 1.3.0: scan 933.8 ms, clean + backup 1,500.8 ms, restore 1,543.3 ms (4,001 files); scan allocation peak 0.41 MB; GUI ready 670.9 ms; GUI peak 47.2 MB; headless 961.8 ms / 36.5 MB; exe 10.56 MB.
 
 ## 8. Known gaps and suggested next steps
 
 Priority order:
 
-1. **Validate the Hyper-V script on a Hyper-V-capable host.** Run `provision-hyperv.ps1` elevated on Windows 11 Pro/Enterprise/Education or Server with Hyper-V enabled. Confirm `Set-VMKeyProtector -VMName $VMName -KeyProtector $keyProtector` accepts the exported PFX bytes in the target Windows version, that `Enable-VMTPM` succeeds, and that the VM starts with vTPM. Record cmdlet output and any parameter changes. Update `_PROVISION_TEMPLATE`, parser tests and `docs/HYPERV_VTPM.md`.
+1. **Validate the Hyper-V script on a Hyper-V-capable host.** Run `provision-hyperv.ps1` elevated on Windows 11 Pro/Enterprise/Education or Server with Hyper-V enabled. Confirm the 10-cmdlet preflight passes, `Set-VMKeyProtector -VMName $VMName -KeyProtector $keyProtector` accepts the exported PFX bytes in the target Windows version, `Enable-VMTPM` succeeds, and the VM starts with vTPM. Record cmdlet output and any parameter changes. Update `_PROVISION_TEMPLATE`, parser tests and `docs/HYPERV_VTPM.md`.
 2. **Check real `Win32_Tpm` with elevation** and confirm the physical TPM row summary. Keep the non-elevated "Access denied" path as partial inventory.
-3. **Visual check at 125%/150% DPI** and at the minimum window size. Adjust only `S()`-scaled sizes and wraplengths; avoid hard-coded pixels.
-4. **Optional UX additions** (ask the user first; do not add unrequested scope):
+3. **Visual check at 125%/150% DPI** and at the minimum window size, including the 900x660 Backups dialog. A programmatic 150% layout test exists; by-eye review is still 100% only. Adjust only `S()`-scaled sizes and wraplengths.
+4. **Test on Windows 10 and Windows Pro/Enterprise**, including an elevated run and the Host/vTPM readiness paths. Do not claim these until recorded.
+5. **Optional UX additions** (ask the user first; do not add unrequested scope):
+   - a folder-picker for custom Rust/Robrun paths (currently `settings.json` only);
    - rename saved profiles directly in the library;
    - duplicate a saved profile;
    - JSON import with a validation preview (currently intentionally absent);
    - an explicit confirmation summary before exporting a dirty saved profile from the workspace (currently exports the current in-memory values; saved-page export uses the stored version).
-5. **Code signing/installer** if distribution grows. Not needed for local use.
-6. **Refactoring candidates** (low value, do only if touched): remove unused imports in `service.py` / `ui/app.py`; simplify `_render_workspace`'s nested `_rendering` handling; move the lazy `validate_profile` import in `store.py` to the top; wrap invalid saved IDs in `ValidationError`.
+6. **Code signing/installer** if distribution grows. Not needed for local use.
+7. **Remaining known limits**: backups are not encrypted; Cleaner restore verifies size, not a cryptographic checksum; session recovery expires stale temporary profiles and logs notes but does not resume a session; no Revo comparison; real game layouts verified on one host install each.
+
+## 12. Version 1.3.0 notes
+
+- **New module:** `settings.py` (`SETTINGS_SCHEMA=1`, `BackupPolicy`, `AppSettings`, `load_settings`, `save_settings`, `settings_path`). `settings.json` is optional; default values apply when missing. Invalid fields warn and fall back per field. `save_settings` imports `atomic_write_json` lazily.
+- **Store/service APIs:** `ProfileStore`/`SandboxService` expose `list_profile_backups`, `restore_profile_backup(backup_id=None)`, `prune_profile_backups()`, `verify_profile_backups() -> BackupIntegrityReport`, `delete_profile_backup(id)`, and `update_backup_policy(max_age_days=..., max_backups=..., max_total_mb=...)`. Store uses `profile.settings.backup_policy`; service loads settings at construction and catches store warnings. `backup_saved` writes `profile_sha256` and prunes after writing. `_parse_profile_backup` rejects checksum mismatch and marks checksum-less legacy wrappers `verified=False`.
+- **Cleaner service:** `prune_backups(policy=None)` runs after completed clean and restore. `restore_backup` checks backup file size against manifest before moving; fully restored folders are removed. New backups use flat `files/<index:05d>-<basename>`; parser still accepts old nested layout. Scan keeps `(relative, size)` per file from one stat, caches parent link checks and uses microsecond transaction IDs. Diagnostics lists policy, custom path counts, detected installations and backups.
+- **Detector:** Steam roots from `HKCU\Software\Valve\Steam` `SteamPath` and `HKLM\SOFTWARE\WOW6432Node\Valve\Steam\InstallPath`; `libraryfolders.vdf` in `steamapps` and `config`; cleaned quoted uninstall paths; custom `settings.custom_rust_paths` / `custom_robrun_paths`. Verified Rust rules: `rust_install_root_logs` (install root, `output_log*.txt`, non-recursive) and `rust_install_temp` (`<Rust>\temp`, `*.webm`, `*.png`, `*.jpg`, `*.jpeg`, non-recursive).
+- **Capabilities/compatibility:** `HYPERV_REQUIRED_CMDLETS` has 10 entries including `New-SelfSignedCertificate`. `windows_build_supported` requires build >= 10240 (unknown allowed). `cpu_virtualization_ready` is false only for explicit `False` firmware virtualization or SLAT. `vtpm_host_ready` combines Windows, PowerShell, build, edition, running service, all 10 cmdlets and CPU readiness. `vtpm_readiness_reason(host)` is shared by `compatibility.py`, `ui/app.py` and `service.diagnostics_report()`. `provisioning.py` preflight lists missing cmdlets.
+- **UI:** `saved_backups_btn` opens `_open_backup_manager()` (900x660, min 760x590, 7-row tree). `_bm_tree`, `_bm_policy_vars`, `_render_backup_manager`, `_on_bm_select/restore/delete/verify/save_policy/prune`, `_close_backup_manager`. The manager calls service APIs and refreshes status in `_bm_status_var`. Startup recovery notes are shown as a toast after startup. Cleaner job ordering and handler guards are described in pitfall 13.
+- **Spec:** `HWIdentitySandbox.spec` excludes unused stdlib modules and sets `optimize=1`; executable 10.56 MB. Version 1.3.0 is consistent in `__init__.py`, `pyproject.toml`, `packaging/version_info.txt` and docs.
+- **Tests:** 147 total (test_models_generator 12, test_store_session 20, test_inventory_capabilities 19, test_compatibility_provisioning 23, test_service 32, test_cleaner 31, test_ui_smoke 10). `test_ui_smoke._destroy_app` clears `self.app`, deletes the local app reference and calls `gc.collect()` on the main thread. `_wait_cleaner` timeout is 20 s and reports `_cleaner_busy`, status and thread stacks on failure. The 150% DPI layout test runs in a subprocess.
 
 ## 9. Definition of done for future changes
 

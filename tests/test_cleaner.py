@@ -22,6 +22,7 @@ from hw_identity_sandbox.cleaner import (
 )
 from hw_identity_sandbox.inventory import MockInventoryProvider
 from hw_identity_sandbox.service import SandboxService
+from hw_identity_sandbox.settings import BackupPolicy
 
 
 class FakeRegistry:
@@ -267,6 +268,110 @@ class DetectionTests(CleanerTestBase):
             self.assertEqual(path.read_bytes(), data)
 
 
+class DetectionValidationTests(CleanerTestBase):
+    def test_steam_registry_root_detects_custom_library(self):
+        steam = self.root / "CustomSteam"
+        extra_library = self.root / "ExtraLibrary"
+        rust_install = extra_library / "steamapps" / "common" / "Rust"
+        rust_install.mkdir(parents=True, exist_ok=True)
+        (steam / "steamapps").mkdir(parents=True, exist_ok=True)
+        (steam / "steamapps" / "libraryfolders.vdf").write_text(
+            '"libraryfolders"\n{\n  "1"\n  {\n    "path"  "'
+            + str(extra_library).replace("\\", "\\\\")
+            + '"\n  }\n}\n',
+            encoding="utf-8",
+        )
+
+        class SteamRegistry(FakeRegistry):
+            def read_steam_roots(self):
+                return [steam]
+
+        cleaner = self.make_cleaner(env={}, registry=SteamRegistry())
+        plan = cleaner.scan()
+        rust = next(item for item in plan.installations if item.group == GROUP_RUST)
+        self.assertTrue(rust.detected)
+        self.assertEqual(rust.install_paths, (rust_install,))
+        self.assertIn("Steam library", rust.detected_by)
+
+    def test_custom_installation_path_from_settings_is_used(self):
+        custom_rust = self.root / "PortableRust"
+        custom_robrun = self.root / "PortableRobrun"
+        self.add_expected_rust(custom_rust / "output_log.txt", b"root-log")
+        self.add_expected_rust(custom_rust / "temp" / "map.webm", b"video")
+        self.add_expected_rust(custom_rust / "temp" / "icon.png", b"image")
+        self.add_kept(custom_rust / "RustClient.exe", b"MZ-binary")
+        self.add_kept(custom_rust / "temp" / "notes.txt", b"kept-note")
+        self.add_kept(custom_rust / "cfg" / "client.cfg", b"kept-cfg")
+        custom_robrun.mkdir(parents=True, exist_ok=True)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        (self.data_dir / "settings.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "backups": {"max_age_days": 30, "max_backups": 100, "max_total_mb": 200},
+                    "custom_game_paths": {
+                        "rust": [str(custom_rust)],
+                        "robrun": [str(custom_robrun)],
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        cleaner = self.make_cleaner(env={}, registry=FakeRegistry())
+        plan = cleaner.scan()
+        installations = {item.group: item for item in plan.installations}
+        self.assertIn("Custom path", installations[GROUP_RUST].detected_by)
+        self.assertIn("Custom path", installations[GROUP_ROBRUN].detected_by)
+        self.assertEqual(installations[GROUP_RUST].install_paths, (custom_rust,))
+        paths = self._candidate_paths(plan, GROUP_RUST)
+        self.assertEqual(
+            paths,
+            {
+                os.path.normcase(os.path.abspath(str(custom_rust / "output_log.txt"))),
+                os.path.normcase(os.path.abspath(str(custom_rust / "temp" / "map.webm"))),
+                os.path.normcase(os.path.abspath(str(custom_rust / "temp" / "icon.png"))),
+            },
+        )
+        result = cleaner.clean(plan, [GROUP_RUST])
+        self.assertTrue(result.ok, msg=result.errors)
+        for path in list(self.expected_rust):
+            self.assertFalse(path.exists())
+        for path, data in self.kept.items():
+            self.assertEqual(path.read_bytes(), data)
+        restored = cleaner.restore_backup()
+        self.assertTrue(restored.ok, msg=restored.message)
+        for path, data in self.expected_rust.items():
+            self.assertEqual(path.read_bytes(), data)
+
+    def test_host_verified_rust_root_logs_and_temp_cache_only(self):
+        install = self.programs_x86 / "Steam" / "steamapps" / "common" / "Rust"
+        self.add_expected_rust(install / "output_log.txt", b"root-log")
+        self.add_expected_rust(install / "temp" / "media.webm", b"video-data")
+        self.add_expected_rust(install / "temp" / "preview.jpg", b"image-data")
+        self.add_expected_rust(install / "RustClient_Data" / "output_log_1.txt", b"data-log")
+        self.add_kept(install / "RustClient.exe", b"MZ-game")
+        self.add_kept(install / "temp" / "readme.txt", b"kept-temp-file")
+        self.add_kept(install / "RustClient_Data" / "globalgamemanagers", b"unity-data")
+        self.add_kept(install / "EasyAntiCheat" / "EasyAntiCheat_EOS.exe", b"anticheat")
+        robrun_install = self.programs_x86 / "Steam" / "steamapps" / "common" / "Rob Run"
+        self.add_kept(robrun_install / "ROB RUN.exe", b"MZ-robrun")
+        self.add_kept(robrun_install / "ROB RUN_Data" / "Cache" / "__info", b"unity-cache-info")
+        cleaner = self.make_cleaner()
+        plan = cleaner.scan()
+        self.assertEqual(
+            self._candidate_paths(plan, GROUP_RUST),
+            {os.path.normcase(os.path.abspath(str(path))) for path in self.expected_rust},
+        )
+        result = cleaner.clean(plan, [GROUP_RUST])
+        self.assertTrue(result.ok, msg=result.errors)
+        for path, data in self.kept.items():
+            self.assertEqual(path.read_bytes(), data)
+        restored = cleaner.restore_backup()
+        self.assertTrue(restored.ok, msg=restored.message)
+        for path, data in self.expected_rust.items():
+            self.assertEqual(path.read_bytes(), data)
+
+
 class ScanAccuracyTests(CleanerTestBase):
     def test_preview_contains_only_allowed_files(self):
         self.add_game_fixture()
@@ -481,6 +586,79 @@ class BackupRestoreTests(CleanerTestBase):
         self.assertEqual(second.restored_files, 1)
         self.assertEqual(conflict_path.read_bytes(), self.expected_rust[self.temp / "Rust" / "a.tmp"])
         self.assertEqual(cleaner.list_backups(), [])
+
+    def test_cleaner_backup_retention_and_restored_folder_cleanup(self):
+        self.add_game_fixture()
+        cleaner = self.make_cleaner()
+        plan = cleaner.scan()
+        first = cleaner.clean(plan, [GROUP_RUST])
+        self.assertTrue(first.backup_id)
+        first_path = cleaner.transactions_dir / first.backup_id
+        self.assertTrue(first_path.exists())
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        (self.data_dir / "settings.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "backups": {"max_age_days": 30, "max_backups": 1, "max_total_mb": 200},
+                    "custom_game_paths": {"rust": [], "robrun": []},
+                }
+            ),
+            encoding="utf-8",
+        )
+        write(self.temp / "Rust" / "second.tmp", b"second")
+        second_plan = cleaner.scan()
+        second = cleaner.clean(second_plan, [GROUP_RUST])
+        self.assertTrue(second.backup_id)
+        self.assertNotEqual(first.backup_id, second.backup_id)
+        self.assertFalse(first_path.exists())
+        backups = cleaner.list_backups()
+        self.assertEqual([record.backup_id for record in backups], [second.backup_id])
+        restored = cleaner.restore_backup()
+        self.assertTrue(restored.ok, msg=restored.message)
+        self.assertEqual(list(cleaner.transactions_dir.iterdir()), [])
+
+    def test_cleaner_prune_never_removes_unfinished_transactions(self):
+        cleaner = self.make_cleaner()
+        for name, state in (("in-progress", "in_progress"), ("needs-attention", "needs_attention")):
+            txn = cleaner.transactions_dir / name
+            txn.mkdir(parents=True, exist_ok=True)
+            (txn / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "transaction_id": name,
+                        "created_at": "2020-01-01T00:00:00Z",
+                        "state": state,
+                        "items": [],
+                        "moved_files": 0,
+                        "removed_bytes": 0,
+                    }
+                ),
+                encoding="utf-8",
+            )
+        removed = cleaner.prune_backups(BackupPolicy(max_age_days=0.000001, max_backups=1, max_total_mb=0.001))
+        self.assertEqual(removed, 0)
+        self.assertTrue((cleaner.transactions_dir / "in-progress").exists())
+        self.assertTrue((cleaner.transactions_dir / "needs-attention").exists())
+
+    def test_restore_rejects_size_mismatched_backup_file(self):
+        self.add_game_fixture()
+        cleaner = self.make_cleaner()
+        plan = cleaner.scan()
+        result = cleaner.clean(plan, [GROUP_RUST])
+        backup = cleaner.list_backups()[0]
+        manifest = json.loads((backup.path / "manifest.json").read_text(encoding="utf-8"))
+        victim_item = manifest["items"][0]
+        backup_file = backup.path.joinpath(*PurePosixPath(victim_item["backup"]).parts)
+        backup_file.write_bytes(backup_file.read_bytes() + b"extra-bytes")
+        restored = cleaner.restore_backup()
+        self.assertFalse(restored.ok)
+        self.assertEqual(restored.restored_files, result.file_count - 1)
+        self.assertEqual(restored.remaining_files, 1)
+        self.assertTrue(any("size mismatch" in error for error in restored.errors))
+        self.assertFalse(Path(victim_item["root"], PurePosixPath(victim_item["relative"])).exists())
+        self.assertEqual(len(cleaner.list_backups()), 1)
 
     def test_corrupt_transaction_folder_is_left_alone_with_warning(self):
         cleaner = self.make_cleaner()

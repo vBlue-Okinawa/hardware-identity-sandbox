@@ -93,9 +93,39 @@ class RegistryReader(Protocol):
 
 
 class WindowsRegistryReader:
-    """Read-only lookup of uninstall registry entries."""
+    """Read-only lookup of uninstall registry entries and Steam roots."""
 
     _KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+
+    def read_steam_roots(self) -> list[Path]:
+        """Return Steam folder locations from documented Valve registry values."""
+        if os.name != "nt":
+            return []
+        try:
+            import winreg
+        except ImportError:
+            return []
+        locations = (
+            (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath", 0),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath", winreg.KEY_WOW64_32KEY),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath", winreg.KEY_WOW64_64KEY),
+        )
+        roots: list[Path] = []
+        seen: set[str] = set()
+        for hive, key_path, value_name, flag in locations:
+            try:
+                with winreg.OpenKey(hive, key_path, 0, winreg.KEY_READ | flag) as key:
+                    value, _ = winreg.QueryValueEx(key, value_name)
+            except OSError:
+                continue
+            if not isinstance(value, str) or not value.strip():
+                continue
+            candidate = Path(value.strip())
+            key_text = os.path.normcase(os.path.abspath(str(candidate)))
+            if key_text not in seen:
+                seen.add(key_text)
+                roots.append(candidate)
+        return roots
 
     def read_uninstall_entries(self) -> list[dict[str, str]]:
         if os.name != "nt":
@@ -150,54 +180,86 @@ def _existing_dir(path: Path) -> bool:
         return False
 
 
-def _read_steam_libraries(env: EnvironmentPaths) -> list[Path]:
+def _path_key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def _read_steam_libraries(env: EnvironmentPaths, steam_roots: tuple[Path, ...] | list[Path] = ()) -> list[Path]:
     """Read Steam's library list and return candidate library root folders."""
     libraries: list[Path] = []
-    steam_roots: list[Path] = []
+    seen_libraries: set[str] = set()
+    roots: list[Path] = []
+    seen_roots: set[str] = set()
+
+    def add_root(candidate: Path) -> None:
+        key = _path_key(candidate)
+        if key not in seen_roots and _existing_dir(candidate):
+            seen_roots.add(key)
+            roots.append(candidate)
+
+    for candidate in steam_roots:
+        add_root(candidate)
     for program_dir in env.program_files:
-        candidate = program_dir / "Steam"
-        if _existing_dir(candidate) and candidate not in steam_roots:
-            steam_roots.append(candidate)
-    for steam_root in steam_roots:
-        if steam_root not in libraries:
+        add_root(program_dir / "Steam")
+    for steam_root in roots:
+        key = _path_key(steam_root)
+        if key not in seen_libraries:
+            seen_libraries.add(key)
             libraries.append(steam_root)
-        metadata = steam_root / "steamapps" / "libraryfolders.vdf"
-        try:
-            text = metadata.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        for match in re.finditer(r'"path"\s+"([^"]+)"', text, flags=re.IGNORECASE):
-            raw = match.group(1).replace("\\\\", "\\")
-            path = Path(raw)
-            if _existing_dir(path) and path not in libraries:
-                libraries.append(path)
+        for metadata in (
+            steam_root / "steamapps" / "libraryfolders.vdf",
+            steam_root / "config" / "libraryfolders.vdf",
+        ):
+            try:
+                text = metadata.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for match in re.finditer(r'"path"\s+"([^"]+)"', text, flags=re.IGNORECASE):
+                raw = match.group(1).replace("\\\\", "\\").replace("\\\\", "/")
+                path = Path(raw)
+                path_key = _path_key(path)
+                if _existing_dir(path) and path_key not in seen_libraries:
+                    seen_libraries.add(path_key)
+                    libraries.append(path)
     return libraries
+
+
+def _clean_location(value: str) -> str:
+    return value.strip().strip('"').strip()
 
 
 def detect_installations(
     env: EnvironmentPaths,
     registry_entries: list[dict[str, str]] | None = None,
+    *,
+    steam_roots: tuple[Path, ...] | list[Path] = (),
+    custom_paths: Mapping[str, tuple[Path, ...] | list[Path]] | None = None,
 ) -> tuple[DetectedInstallation, ...]:
-    """Detect Rust and Robrun from known folders and uninstall entries only."""
+    """Detect Rust and Robrun from known folders, uninstall entries and custom paths."""
     entries = registry_entries if registry_entries is not None else WindowsRegistryReader().read_uninstall_entries()
+    custom = custom_paths or {}
     rust_installs: list[Path] = []
     rust_data: list[Path] = []
     rust_basis: list[str] = []
+    seen_rust: set[str] = set()
 
-    for library in _read_steam_libraries(env):
-        candidate = library / "steamapps" / "common" / "Rust"
-        if _existing_dir(candidate) and candidate not in rust_installs:
-            rust_installs.append(candidate)
-            rust_basis.append("Steam library")
+    def add_rust_install(path: Path, basis: str) -> None:
+        key = _path_key(path)
+        if _existing_dir(path) and key not in seen_rust:
+            seen_rust.add(key)
+            rust_installs.append(path)
+            rust_basis.append(basis)
+
+    for library in _read_steam_libraries(env, steam_roots):
+        add_rust_install(library / "steamapps" / "common" / "Rust", "Steam library")
     for entry in entries:
         if _normal_game_name(entry.get("displayname", "")) != "rust":
             continue
-        location = entry.get("installlocation", "").strip()
+        location = _clean_location(entry.get("installlocation", ""))
         if location:
-            path = Path(location)
-            if _existing_dir(path) and path not in rust_installs:
-                rust_installs.append(path)
-                rust_basis.append("Uninstall entry")
+            add_rust_install(Path(location), "Uninstall entry")
+    for path in custom.get(GROUP_RUST, ()):
+        add_rust_install(Path(path), "Custom path")
     if env.local_appdata is not None:
         data_dir = env.local_appdata / "Rust"
         if _existing_dir(data_dir):
@@ -208,42 +270,42 @@ def detect_installations(
     robrun_installs: list[Path] = []
     robrun_data: list[Path] = []
     robrun_basis: list[str] = []
+    seen_robrun_installs: set[str] = set()
+    seen_robrun_data: set[str] = set()
+
+    def add_robrun_install(path: Path, basis: str) -> None:
+        key = _path_key(path)
+        if _existing_dir(path) and key not in seen_robrun_installs:
+            seen_robrun_installs.add(key)
+            robrun_installs.append(path)
+            robrun_basis.append(basis)
+
+    def add_robrun_data(path: Path, basis: str) -> None:
+        key = _path_key(path)
+        if _existing_dir(path) and key not in seen_robrun_data:
+            seen_robrun_data.add(key)
+            robrun_data.append(path)
+            robrun_basis.append(basis)
 
     for entry in entries:
         if "robrun" not in _normal_game_name(entry.get("displayname", "")):
             continue
-        location = entry.get("installlocation", "").strip()
+        location = _clean_location(entry.get("installlocation", ""))
         if location:
-            path = Path(location)
-            if _existing_dir(path) and path not in robrun_installs:
-                robrun_installs.append(path)
-                robrun_basis.append("Uninstall entry")
+            add_robrun_install(Path(location), "Uninstall entry")
+    for path in custom.get(GROUP_ROBRUN, ()):
+        add_robrun_install(Path(path), "Custom path")
     for variant in ROBRUN_NAMES:
         if env.local_appdata is not None:
-            candidate = env.local_appdata / "Programs" / variant
-            if _existing_dir(candidate) and candidate not in robrun_installs:
-                robrun_installs.append(candidate)
-                robrun_basis.append("Local app folder")
-            candidate = env.local_appdata / variant
-            if _existing_dir(candidate) and candidate not in robrun_data:
-                robrun_data.append(candidate)
-                robrun_basis.append("Local app folder")
+            add_robrun_install(env.local_appdata / "Programs" / variant, "Local app folder")
+            add_robrun_data(env.local_appdata / variant, "Local app folder")
         if env.appdata is not None:
-            candidate = env.appdata / variant
-            if _existing_dir(candidate) and candidate not in robrun_data:
-                robrun_data.append(candidate)
-                robrun_basis.append("Roaming app folder")
+            add_robrun_data(env.appdata / variant, "Roaming app folder")
         for program_dir in env.program_files:
-            candidate = program_dir / variant
-            if _existing_dir(candidate) and candidate not in robrun_installs:
-                robrun_installs.append(candidate)
-                robrun_basis.append("Program folder")
+            add_robrun_install(program_dir / variant, "Program folder")
     if env.local_low is not None:
         for parts in ROBRUN_LOCALLOW_DIRS:
-            candidate = env.local_low.joinpath(*parts)
-            if _existing_dir(candidate) and candidate not in robrun_data:
-                robrun_data.append(candidate)
-                robrun_basis.append("LocalLow data folder")
+            add_robrun_data(env.local_low.joinpath(*parts), "LocalLow data folder")
 
     def unique(items: list[str]) -> tuple[str, ...]:
         seen: list[str] = []
@@ -358,6 +420,26 @@ def build_rules(
                 ("output_log*.txt",),
                 recursive=False,
             )
+            # Host-verified layout: output_log.txt sits next to RustClient.exe.
+            add(
+                "rust_install_root_logs",
+                GROUP_RUST,
+                "Rust root output logs",
+                "logs",
+                install_path,
+                ("output_log*.txt",),
+                recursive=False,
+            )
+            # Host-verified layout: downloaded server images/video cache under temp.
+            add(
+                "rust_install_temp",
+                GROUP_RUST,
+                "Rust downloaded media cache",
+                "temp",
+                install_path / "temp",
+                ("*.webm", "*.png", "*.jpg", "*.jpeg"),
+                recursive=False,
+            )
 
     # ---- Robrun (includes ROB RUN and ROBRUN folder names)
     robrun_temp_roots: list[Path] = []
@@ -440,9 +522,20 @@ def build_rules(
 def build_installations(
     env: EnvironmentPaths,
     registry_reader: RegistryReader | None = None,
+    custom_paths: Mapping[str, tuple[Path, ...] | list[Path]] | None = None,
 ) -> tuple[DetectedInstallation, ...]:
     try:
         entries = registry_reader.read_uninstall_entries() if registry_reader is not None else None
     except Exception:
         entries = []
-    return detect_installations(env, entries)
+    steam_roots: list[Path] = []
+    read_roots = getattr(registry_reader, "read_steam_roots", None) if registry_reader is not None else None
+    if callable(read_roots):
+        try:
+            steam_roots = list(read_roots())
+        except Exception:
+            steam_roots = []
+    try:
+        return detect_installations(env, entries, steam_roots=steam_roots, custom_paths=custom_paths)
+    except Exception:
+        return detect_installations(env, entries, steam_roots=steam_roots)
