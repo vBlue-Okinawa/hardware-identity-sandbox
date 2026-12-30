@@ -49,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Development and testing only: run the Cleaner against synthetic fixture folders "
             "inside the data folder instead of the real computer. --data-dir must be inside "
-            "a unique folder below the system temporary folder, for example %TEMP%\\hwis-mock\\data."
+            "a unique folder below the system temporary folder, for example %%TEMP%%\\hwis-mock\\data."
         ),
     )
     parser.add_argument(

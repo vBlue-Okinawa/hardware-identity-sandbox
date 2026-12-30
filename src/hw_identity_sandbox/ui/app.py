@@ -15,7 +15,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from .. import APP_NAME
+from .. import APP_NAME, __version__
 from ..backup_crypto import encryption_available, passphrase_encryption_available
 from ..capabilities import HostCapabilities, MockCapabilityProvider, vtpm_readiness_reason
 from ..cleaner import (
@@ -39,6 +39,7 @@ from ..models import Lifetime, clean_name, parse_utc, simulated_values
 from ..service import SandboxService
 from . import theme as T
 from .flow import FlowMixin
+from .icons import draw_icon
 
 _SCALE = 1.0
 
@@ -129,6 +130,12 @@ class SandboxApp(FlowMixin, tk.Tk):
 
         self.title(f"{APP_NAME}{' - Mock data' if mock_mode else ''}")
         self.configure(bg=T.BG)
+        self._restoring_frameless = False
+        self._footer_toast: tuple[str, str] | None = None
+        try:
+            self.overrideredirect(True)
+        except tk.TclError:
+            pass
         self._set_geometry()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
@@ -142,17 +149,19 @@ class SandboxApp(FlowMixin, tk.Tk):
         if startup_notes:
             self._toast(f"Session recovery: {startup_notes[0]}")
         self._initial_refresh_id = self.after(120, lambda: self._system_refresh_async(False))
+        self.after(80, self._apply_appwindow_style)
 
     # ------------------------------------------------------------------ setup
     def _set_geometry(self) -> None:
         screen_w = self.winfo_screenwidth()
         screen_h = self.winfo_screenheight()
-        width = min(S(1280), max(S(900), screen_w - S(60)))
-        height = min(S(830), max(S(620), screen_h - S(100)))
+        width = min(S(1160), max(S(900), screen_w - S(60)))
+        height = min(S(740), max(S(680), screen_h - S(90)))
         x = max(0, (screen_w - width) // 2)
-        y = max(0, (screen_h - height) // 2 - S(12))
+        y = max(0, (screen_h - height) // 2 - S(10))
         self.geometry(f"{width}x{height}+{x}+{y}")
-        self.minsize(min(S(1060), screen_w - S(40)), min(S(690), screen_h - S(100)))
+        self.minsize(min(S(1040), screen_w - S(40)), min(S(680), screen_h - S(90)))
+        self._window_geometry = f"{width}x{height}+{x}+{y}"
 
     def _init_vars(self) -> None:
         self.toast_var = tk.StringVar(value="")
@@ -302,32 +311,6 @@ class SandboxApp(FlowMixin, tk.Tk):
             takefocus=1,
         )
 
-    def _nav_button(self, parent: tk.Misc, key: str, text: str) -> None:
-        row = tk.Frame(parent, bg=T.SIDEBAR)
-        row.pack(fill="x", pady=S(1))
-        bar = tk.Frame(row, bg=T.SIDEBAR, width=S(3))
-        bar.pack(side="left", fill="y")
-        button = tk.Button(
-            row,
-            text=text,
-            command=lambda: self._show_page(key),
-            anchor="w",
-            font=font(10),
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
-            bg=T.SIDEBAR,
-            fg=T.SIDEBAR_TEXT,
-            activebackground=T.SIDEBAR_ACTIVE,
-            activeforeground="#FFFFFF",
-            cursor="hand2",
-            padx=S(19),
-            pady=S(10),
-            takefocus=1,
-        )
-        button.pack(side="left", fill="x", expand=True)
-        self.nav_items[key] = (bar, button)
-
     def _page_header(self, parent: tk.Misc, title: str, subtitle: str) -> tuple[tk.Frame, tk.Frame]:
         header = tk.Frame(parent, bg=T.BG)
         header.pack(fill="x", padx=S(28), pady=(S(24), S(14)))
@@ -413,12 +396,18 @@ class SandboxApp(FlowMixin, tk.Tk):
 
     # ------------------------------------------------------------------ layout
     def _build_layout(self) -> None:
-        self.sidebar = tk.Frame(self, bg=T.SIDEBAR, width=S(226))
+        self._build_titlebar()
+        self._build_footer()
+        self._body = tk.Frame(self, bg=T.BG)
+        self._body.pack(fill="both", expand=True)
+
+        self.sidebar = tk.Frame(self._body, bg=T.SIDEBAR, width=S(176))
         self.sidebar.pack(side="left", fill="y")
         self.sidebar.pack_propagate(False)
-        self._build_sidebar()
+        self._sidebar_shown = True
+        self._build_shell_sidebar()
 
-        self.content = tk.Frame(self, bg=T.BG)
+        self.content = tk.Frame(self._body, bg=T.BG)
         self.content.pack(side="left", fill="both", expand=True)
         self.content.grid_rowconfigure(0, weight=1)
         self.content.grid_columnconfigure(0, weight=1)
@@ -432,116 +421,268 @@ class SandboxApp(FlowMixin, tk.Tk):
         self._build_flow_pages()
         for page in self.pages.values():
             page.grid(row=0, column=0, sticky="nsew")
+        self._mgmt_pages = {
+            "profiles", "backups", "settings", "workspace", "cleaner",
+            "saved", "compatibility", "diagnostics",
+        }
 
-    def _build_sidebar(self) -> None:
-        brand = tk.Frame(self.sidebar, bg=T.SIDEBAR)
-        brand.pack(fill="x", padx=S(18), pady=(S(22), S(24)))
-        tk.Label(
-            brand,
-            text="HW",
-            font=font(11, "bold"),
-            bg=T.PURPLE_BRIGHT,
-            fg="#FFFFFF",
-            padx=S(7),
-            pady=S(6),
-        ).pack(side="left")
-        brand_text = tk.Frame(brand, bg=T.SIDEBAR)
-        brand_text.pack(side="left", padx=(S(10), 0))
-        tk.Label(brand_text, text="HW Identity", font=font(12, "bold"), bg=T.SIDEBAR, fg="#FFFFFF").pack(anchor="w")
-        tk.Label(brand_text, text="SANDBOX", font=font(8, "bold"), bg=T.SIDEBAR, fg=T.SIDEBAR_MUTED).pack(anchor="w")
+    # ------------------------------------------------------------------ window chrome
+    def _build_titlebar(self) -> None:
+        outer = tk.Frame(self, bg=T.BG)
+        outer.pack(fill="x")
+        bar = tk.Frame(outer, bg=T.BG, height=S(42))
+        bar.pack(fill="x")
+        bar.pack_propagate(False)
 
-        tk.Label(
-            self.sidebar,
-            text="NAVIGATION",
-            font=font(8, "bold"),
-            bg=T.SIDEBAR,
-            fg=T.SIDEBAR_MUTED,
-            anchor="w",
-        ).pack(fill="x", padx=S(22), pady=(0, S(8)))
+        left = tk.Frame(bar, bg=T.BG, cursor="fleur")
+        left.pack(side="left", fill="y", padx=(S(14), 0))
+        logo = tk.Canvas(left, width=S(26), height=S(26), bg=T.BG, highlightthickness=0, bd=0, cursor="fleur")
+        draw_icon(logo, "layers", S(13), S(13), S(20), T.PURPLE_BRIGHT, width=max(1.6, S(1.6)))
+        logo.pack(side="left", pady=S(8))
+        text_col = tk.Frame(left, bg=T.BG, cursor="fleur")
+        text_col.pack(side="left", padx=(S(8), 0), pady=(S(5), 0))
+        title = tk.Label(text_col, text=APP_NAME, font=font(10, "bold"), bg=T.BG, fg=T.TEXT, cursor="fleur")
+        title.pack(anchor="w")
+        subtitle = tk.Label(
+            text_col, text="Cleaner · Sandbox · Simulation", font=font(8), bg=T.BG, fg=T.MUTED, cursor="fleur"
+        )
+        subtitle.pack(anchor="w", pady=(S(-2), 0))
 
-        self.nav_items: dict[str, tuple[tk.Frame, tk.Button]] = {}
-        for key, text in (("home", "Games"), ("manage", "Profiles & Backups")):
-            self._nav_button(self.sidebar, key, text)
-        tk.Label(
-            self.sidebar,
-            text="ADVANCED",
-            font=font(8, "bold"),
-            bg=T.SIDEBAR,
-            fg=T.SIDEBAR_MUTED,
-            anchor="w",
-        ).pack(fill="x", padx=S(22), pady=(S(18), S(8)))
-        for key, text in (
-            ("workspace", "Workspace"),
-            ("cleaner", "Cleaner"),
-            ("saved", "Saved profiles"),
-            ("compatibility", "Compatibility"),
-            ("diagnostics", "Diagnostics"),
+        right = tk.Frame(bar, bg=T.BG)
+        right.pack(side="right", fill="y")
+        close_btn = tk.Button(
+            right, text="✕", command=self._on_close, font=("Segoe UI", 10), bg=T.BG, fg=T.MUTED,
+            activebackground="#7F1D1D", activeforeground="#FFFFFF", relief="flat", bd=0,
+            highlightthickness=0, cursor="hand2", padx=S(15), pady=0, takefocus=1,
+        )
+        close_btn.pack(side="right", fill="y")
+        min_btn = tk.Button(
+            right, text="—", command=self._minimize_window, font=("Segoe UI", 10), bg=T.BG, fg=T.MUTED,
+            activebackground=T.CARD_HOVER, activeforeground=T.TEXT, relief="flat", bd=0,
+            highlightthickness=0, cursor="hand2", padx=S(15), pady=0, takefocus=1,
+        )
+        min_btn.pack(side="right", fill="y")
+
+        drag = {"x": 0, "y": 0}
+
+        def start(event):
+            drag["x"], drag["y"] = event.x_root - self.winfo_x(), event.y_root - self.winfo_y()
+
+        def move(event):
+            self.geometry(f"+{event.x_root - drag['x']}+{event.y_root - drag['y']}")
+
+        for widget in (outer, bar, left, logo, text_col, title, subtitle):
+            widget.bind("<ButtonPress-1>", start)
+            widget.bind("<B1-Motion>", move)
+        tk.Frame(outer, bg=T.BORDER, height=1).pack(fill="x")
+        self._titlebar = outer
+
+    def _apply_appwindow_style(self) -> None:
+        """Keep the frameless window visible in the Windows taskbar and Alt+Tab."""
+        if os.name != "nt" or self._closing:
+            return
+        try:
+            self.update_idletasks()
+            hwnd = int(self.wm_frame(), 16)
+            if not hwnd:
+                return
+            user32 = ctypes.windll.user32
+            user32.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            user32.GetWindowLongW.restype = ctypes.c_long
+            user32.SetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_long]
+            user32.SetWindowLongW.restype = ctypes.c_long
+            exstyle = user32.GetWindowLongW(ctypes.c_void_p(hwnd), -20)
+            new_style = (exstyle | 0x00040000) & ~0x00000080  # WS_EX_APPWINDOW, not WS_EX_TOOLWINDOW
+            if new_style != exstyle:
+                user32.SetWindowLongW(ctypes.c_void_p(hwnd), -20, new_style)
+        except Exception:
+            pass
+
+    def _minimize_window(self) -> None:
+        # A frameless window needs the native window briefly so the taskbar can restore it.
+        if self._restoring_frameless:
+            return
+        self._restoring_frameless = True
+        self._restore_geometry = self.geometry()
+        try:
+            self.overrideredirect(False)
+            self.update_idletasks()
+            self.iconify()
+        except tk.TclError:
+            self._restoring_frameless = False
+            return
+        self.after(120, self._wait_for_restore)
+
+    def _wait_for_restore(self) -> None:
+        if self._closing:
+            return
+        try:
+            if self.state() == "normal":
+                self._finish_restore_frameless()
+                return
+            self.after(120, self._wait_for_restore)
+        except tk.TclError:
+            self._restoring_frameless = False
+
+    def _finish_restore_frameless(self) -> None:
+        try:
+            self.overrideredirect(True)
+            if getattr(self, "_restore_geometry", None):
+                self.geometry(self._restore_geometry)
+            self._apply_appwindow_style()
+        except tk.TclError:
+            pass
+        self._restoring_frameless = False
+
+    def _build_footer(self) -> None:
+        outer = tk.Frame(self, bg=T.BG)
+        outer.pack(side="bottom", fill="x")
+        tk.Frame(outer, bg=T.BORDER, height=1).pack(fill="x")
+        bar = tk.Frame(outer, bg=T.BG, height=S(34))
+        bar.pack(fill="x")
+        bar.pack_propagate(False)
+
+        self.footer_status_var = tk.StringVar(value="Ready")
+        self.footer_dot = tk.Label(bar, text="●", font=("Segoe UI", 8), bg=T.BG, fg=T.GREEN_BRIGHT)
+        self.footer_dot.pack(side="left", padx=(S(16), S(6)))
+        self.footer_status_label = tk.Label(
+            bar, textvariable=self.footer_status_var, font=font(8), bg=T.BG, fg=T.MUTED, anchor="w"
+        )
+        self.footer_status_label.pack(side="left")
+
+        pill = tk.Label(
+            bar, text=f"v{__version__}", font=font(8, "bold"), bg=T.SUBTLE_BG, fg=T.TEXT,
+            padx=S(8), pady=S(2), highlightthickness=1, highlightbackground=T.BORDER,
+        )
+        pill.pack(side="right", padx=(S(6), S(14)))
+        for label, key in (("Settings", "settings"), ("Backups", "backups"), ("Profiles", "profiles")):
+            btn = tk.Button(
+                bar, text=label, command=lambda k=key: self._show_page(k), font=font(8),
+                bg=T.BG, fg=T.MUTED, activebackground=T.BG, activeforeground=T.PURPLE_SOFT,
+                relief="flat", bd=0, highlightthickness=0, cursor="hand2", padx=S(6), pady=0, takefocus=1,
+            )
+            btn.pack(side="right")
+        self._footer = outer
+
+    def _update_footer(self) -> None:
+        if getattr(self, "_closing", False) or not hasattr(self, "footer_status_var"):
+            return
+        toast = getattr(self, "_footer_toast", None)
+        if toast:
+            text, kind = toast
+            self.footer_status_var.set(text)
+            self.footer_dot.configure(fg=T.RED if kind == "error" else T.GREEN_BRIGHT)
+            return
+        page = getattr(self, "current_page", "home")
+        dot = T.GREEN_BRIGHT
+        text = "Ready"
+        if page == "home":
+            status = getattr(self, "_game_status", None)
+            if status is None:
+                text, dot = "Checking game installations...", T.MUTED
+            elif any(item.get("error") for item in status.values()):
+                text, dot = "Detection needs attention", T.AMBER_BRIGHT
+            else:
+                text, dot = "System ready", T.GREEN_BRIGHT
+        elif page in ("game", "identity"):
+            gid = getattr(self, "_selected_game", None)
+            status = (getattr(self, "_game_status", None) or {}).get(gid, {}) if gid else {}
+            game = next((g for g in (("robrun", "ROB RUN"), ("rust", "Rust")) if g[0] == gid), None)
+            name = game[1] if game else "Game"
+            if gid is None:
+                text, dot = "Ready", T.GREEN_BRIGHT
+            elif getattr(self, "_game_status", None) is None:
+                text, dot = "Checking installation...", T.MUTED
+            elif status.get("error"):
+                text, dot = "Installation detection needs attention", T.AMBER_BRIGHT
+            elif status.get("installed"):
+                text, dot = f"{name} detected (read-only)", T.GREEN_BRIGHT
+            else:
+                text, dot = f"{name} not installed", T.FAINT
+        elif page == "progress":
+            text, dot = ("Operation running — " + self._flow_progress_stage_var.get()) if getattr(self, "_flow_busy", False) else "Ready", T.PURPLE_BRIGHT
+        elif page == "result":
+            data = getattr(self, "_flow_result", None) or {}
+            status = str(data.get("status", "Completed"))
+            if status in ("Completed", "Nothing to clean"):
+                text, dot = "Operation completed", T.GREEN_BRIGHT
+            elif status == "Simulated only":
+                text, dot = "Simulation only — no VM or OS isolation", T.PURPLE_BRIGHT
+            elif status in ("Cancelled", "Completed with warnings"):
+                text, dot = f"Operation {status.lower()}", T.AMBER_BRIGHT
+            else:
+                text, dot = f"Operation {status.lower()}", T.RED_BRIGHT
+        elif page == "profiles":
+            active = self.service.environment_active
+            text = "Simulation active — app data only" if active else "Simulation only — no VM or OS isolation"
+            dot = T.GREEN_BRIGHT if active else T.PURPLE_BRIGHT
+        elif page == "backups":
+            text, dot = "Local backups — verification available", T.PURPLE_BRIGHT
+        else:
+            active = self.service.environment_active
+            text = "App session active" if active else "App session ended"
+            dot = T.GREEN_BRIGHT if active else T.FAINT
+        self.footer_status_var.set(text)
+        self.footer_dot.configure(fg=dot)
+
+    # ------------------------------------------------------------------ management sidebar
+    def _build_shell_sidebar(self) -> None:
+        tk.Frame(self.sidebar, bg=T.SIDEBAR, height=S(8)).pack(fill="x")
+        self._mgmt_nav: dict[str, dict] = {}
+        for key, label, icon_name in (
+            ("home", "Games", "gamepad"),
+            ("profiles", "Profiles", "layers"),
+            ("backups", "Backups", "database"),
+            ("settings", "Settings", "gear"),
         ):
-            self._nav_button(self.sidebar, key, text)
+            row = tk.Frame(self.sidebar, bg=T.SIDEBAR, cursor="hand2")
+            row.pack(fill="x", padx=S(8), pady=S(2))
+            ic = tk.Canvas(row, width=S(22), height=S(22), bg=T.SIDEBAR, highlightthickness=0, bd=0, cursor="hand2")
+            draw_icon(ic, icon_name, S(11), S(11), S(16), T.MUTED)
+            ic.pack(side="left", padx=(S(8), S(8)), pady=S(7))
+            lbl = tk.Label(row, text=label, font=font(9), bg=T.SIDEBAR, fg=T.SIDEBAR_TEXT, cursor="hand2", anchor="w")
+            lbl.pack(side="left", fill="x", expand=True, pady=S(8))
 
-        env = tk.Frame(
-            self.sidebar,
-            bg=T.SIDEBAR_CARD,
-            highlightthickness=1,
-            highlightbackground=T.SIDEBAR_BORDER,
-        )
-        env.pack(side="bottom", fill="x", padx=S(14), pady=S(16))
-        env_inner = tk.Frame(env, bg=T.SIDEBAR_CARD)
-        env_inner.pack(fill="x", padx=S(12), pady=S(12))
+            def select(_event=None, k=key):
+                self._show_page(k)
 
-        status_row = tk.Frame(env_inner, bg=T.SIDEBAR_CARD)
-        status_row.pack(fill="x")
-        self.env_dot = tk.Label(status_row, text="●", font=font(9), bg=T.SIDEBAR_CARD, fg=T.GREEN_BRIGHT)
-        self.env_dot.pack(side="left")
+            def hover(on=True, r=row, c=ic, l=lbl, k=key):
+                if getattr(self, "_active_nav", "") == k:
+                    return
+                bg = T.SUBTLE_BG if on else T.SIDEBAR
+                r.configure(bg=bg)
+                c.configure(bg=bg)
+                l.configure(bg=bg)
+
+            for widget in (row, ic, lbl):
+                widget.bind("<Button-1>", select)
+                widget.bind("<Enter>", lambda _e, fn=hover: fn(True))
+                widget.bind("<Leave>", lambda _e, fn=hover: fn(False))
+            self._mgmt_nav[key] = {"row": row, "icon": ic, "label": lbl, "icon_name": icon_name}
+
+        tk.Frame(self.sidebar, bg=T.BORDER, height=1).pack(fill="x", padx=S(12), pady=(S(10), S(8)))
         tk.Label(
-            status_row,
-            textvariable=self.env_status_var,
-            font=font(8, "bold"),
-            bg=T.SIDEBAR_CARD,
-            fg="#FFFFFF",
-            anchor="w",
-        ).pack(side="left", padx=(S(6), 0))
+            self.sidebar, text="Simulation only", font=font(7, "bold"), bg=T.SIDEBAR, fg=T.SIDEBAR_MUTED, anchor="w"
+        ).pack(fill="x", padx=S(16))
         tk.Label(
-            env_inner,
-            textvariable=self.env_session_var,
-            font=font(8),
-            bg=T.SIDEBAR_CARD,
-            fg=T.SIDEBAR_MUTED,
-            anchor="w",
-        ).pack(fill="x", pady=(S(4), 0))
-        tk.Label(
-            env_inner,
-            textvariable=self.env_hint_var,
-            font=font(8),
-            bg=T.SIDEBAR_CARD,
-            fg=T.SIDEBAR_MUTED,
-            anchor="w",
-            justify="left",
-            wraplength=S(166),
-        ).pack(fill="x", pady=(S(7), S(10)))
+            self.sidebar, text="No VM or OS isolation", font=font(7), bg=T.SIDEBAR, fg=T.SIDEBAR_MUTED, anchor="w"
+        ).pack(fill="x", padx=S(16), pady=(S(1), 0))
 
-        self.env_buttons = tk.Frame(env_inner, bg=T.SIDEBAR_CARD)
-        self.env_buttons.pack(fill="x")
-        self.env_start_btn = tk.Button(
-            self.env_buttons,
-            text="Start session",
-            command=self._on_start_env,
-            font=font(9, "bold"),
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
-            bg=T.PURPLE,
-            fg="#FFFFFF",
-            activebackground=T.PURPLE_DARK,
-            activeforeground="#FFFFFF",
-            cursor="hand2",
-            padx=S(8),
-            pady=S(6),
-        )
-        self.env_restart_btn = self._sidebar_button(self.env_buttons, "Restart", self._on_restart_env)
-        self.env_shutdown_btn = self._sidebar_button(self.env_buttons, "Shut down", self._on_shutdown_env)
+    def _set_nav_active(self, active: str) -> None:
+        self._active_nav = active
+        for key, parts in getattr(self, "_mgmt_nav", {}).items():
+            selected = key == active
+            bg = T.PURPLE_BG if selected else T.SIDEBAR
+            fg = "#FFFFFF" if selected else T.SIDEBAR_TEXT
+            parts["row"].configure(bg=bg)
+            parts["icon"].configure(bg=bg)
+            parts["label"].configure(bg=bg, fg=fg, font=font(9, "bold") if selected else font(9))
+            parts["icon"].delete("all")
+            draw_icon(
+                parts["icon"], parts["icon_name"], S(11), S(11), S(16),
+                T.PURPLE_BRIGHT if selected else T.MUTED,
+            )
 
-    # ------------------------------------------------------------------ workspace page
     def _build_workspace_page(self) -> None:
         page = tk.Frame(self.content, bg=T.BG)
         self.pages["workspace"] = page
@@ -2349,23 +2490,41 @@ class SandboxApp(FlowMixin, tk.Tk):
 
     # ------------------------------------------------------------------ navigation
     def _show_page(self, key: str) -> None:
+        if key == "manage":
+            key = "profiles"
+        if key not in self.pages:
+            key = "home"
         self.current_page = key
         self.pages[key].tkraise()
-        nav_key = "home" if key in ("game", "progress", "result") else key
-        for name, (bar, button) in self.nav_items.items():
-            selected = name == nav_key
-            bar.configure(bg=T.PURPLE_BRIGHT if selected else T.SIDEBAR)
-            button.configure(
-                bg=T.SIDEBAR_ACTIVE if selected else T.SIDEBAR,
-                fg="#FFFFFF" if selected else T.SIDEBAR_TEXT,
-                font=font(10, "bold") if selected else font(10),
-            )
+        if key in getattr(self, "_mgmt_pages", set()) or key == "manage":
+            if not self._sidebar_shown:
+                self.sidebar.pack(side="left", fill="y", before=self.content)
+                self._sidebar_shown = True
+        else:
+            if self._sidebar_shown:
+                self.sidebar.pack_forget()
+                self._sidebar_shown = False
+        if key in ("home", "game", "identity", "progress", "result"):
+            nav_key = "home"
+        elif key in ("profiles", "manage"):
+            nav_key = "profiles"
+        elif key == "backups":
+            nav_key = "backups"
+        else:
+            nav_key = "settings"
+        self._set_nav_active(nav_key)
         if key == "home":
             self._render_home()
         elif key == "game":
             self._render_game()
-        elif key == "manage":
-            self._render_manage()
+        elif key == "identity":
+            self._render_identity()
+        elif key == "profiles":
+            self._render_profiles()
+        elif key == "backups":
+            self._render_backups()
+        elif key == "settings":
+            self._render_settings()
         elif key == "cleaner":
             self._render_cleaner()
             if self._cleaner_plan is None and not self._cleaner_busy:
@@ -2376,6 +2535,7 @@ class SandboxApp(FlowMixin, tk.Tk):
             self._render_compatibility()
         elif key == "diagnostics":
             self._render_diagnostics()
+        self._update_footer()
 
     # ------------------------------------------------------------------ rendering
     def refresh_all(self) -> None:
@@ -2811,6 +2971,8 @@ class SandboxApp(FlowMixin, tk.Tk):
         sequence = self._toast_seq
         self.toast_var.set(text)
         self.toast_label.configure(fg=T.RED if kind == "error" else T.GREEN)
+        self._footer_toast = (text, kind)
+        self._update_footer()
         self.after(7000, lambda: self._clear_toast(sequence))
 
     def _clear_toast(self, sequence: int) -> None:
@@ -2818,6 +2980,8 @@ class SandboxApp(FlowMixin, tk.Tk):
             return
         if sequence == self._toast_seq:
             self.toast_var.set("")
+            self._footer_toast = None
+            self._update_footer()
 
     def _confirm_discard_current(self, title: str, action_text: str) -> bool:
         service = self.service

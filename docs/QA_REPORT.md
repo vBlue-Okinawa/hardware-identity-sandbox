@@ -1,6 +1,6 @@
 # Development, Testing and Quality Report
 
-Version 1.5.0 (follow-up to the 1.4.0, 1.3.0 and 1.2.0 reports below), 2026-12-30. Development host: Windows 11 Home (build 26300), AMD64, Python 3.12.10. All automated tests used temporary directories and fixtures; no real game installation or personal file was cleaned in 1.5.0 development. Sections 1-9 record the history of versions up to 1.2.0; section 10 records version 1.3.0, including its real-file deletion incident; section 11 records version 1.4.0; section 12 records version 1.5.0.
+Version 1.7.0 (follow-up to the 1.4.0, 1.3.0 and 1.2.0 reports below), 2026-12-30. Development host: Windows 11 Home (build 26300), AMD64, Python 3.12.10. All automated tests used temporary directories and fixtures; no real game installation or personal file was cleaned in 1.7.0 development. Sections 1-9 record the history of versions up to 1.2.0; section 10 records version 1.3.0, including its real-file deletion incident; section 11 records version 1.4.0; section 12 records version 1.5.0; sections 15-16 record versions 1.6.1 and 1.7.0.
 
 > **Audit incident disclosure (1.3.0, still relevant):** during the independent 1.3.0 audit, an ad-hoc script used a temporary cleaner environment without a fake registry reader. It found the real Rust install and moved 102 real allow-listed log/media files into a temporary backup folder that was deleted on exit. Those files are not recoverable. Section 10 has the full disclosure. Version 1.4.0 adds fail-closed boundaries and regression tests; see section 11.
 
@@ -395,3 +395,39 @@ A lifecycle review checked whether the Cleaner, temporary profile and persistent
 - Final build: **279 tests OK** (`Ran 279 tests in 43.019s`), `ruff check src tests scripts --select F,E9` pass. `scripts/verify_lifecycles.py` exit 0 (3 Cleaner checks + 1 simulated profile storage check).
 - Packaged exe: 15,193,639 bytes, version 1.6.1, SHA-256 `705009becf7f5c793c7cd5aa1fe976e04799d1a256641da9cf394c7a42c8095f`; archive 14,903,165 bytes, SHA-256 `3251e5ef145ef4d35578ed84c0e08fa7ac7f01badc8a531a9ba8e2a4bdf6a8e2`. Copied outside the project: `--version` 1.6.1, headless diagnostics exit 0. Mock-mode screenshots recaptured for all five flow screens from the 1.6.1 exe.
 - Remaining classification: Cleaner fully implemented (real-host run not done by tests); temporary/persistent profile = simulated functionality (storage lifecycle implemented and verified); real isolated environment = unsupported; Hyper-V execution and guest-side identity observation = unverified. The app does not claim a working isolated identity environment.
+
+## 16. Reference-faithful UI redesign (1.7.0)
+
+### Scope
+
+- Redesign the game-first UI to closely match the supplied definitive reference, keep every control functional against existing backends, and preserve simulation-only honesty.
+- Preserve the three lifecycles and do not fabricate progress, stages, backups, profiles or success statuses.
+
+### Delivered
+
+- New theme-faithful window chrome: 1160x740 (minimum 1040x680) borderless window, custom title bar with brand mark, title/subtitle, minimize and close, drag-to-move, Windows taskbar/Alt+Tab presence, footer with live status, Profiles/Backups/Settings links and version pill.
+- Primary screens rebuilt in `ui/flow.py` with `RoundedCard` panels and canvas line icons: game selection (real read-only detection, ROB RUN/Rust artwork, status, arrow), game function screen (banner, equal Cleaner/Identity Sandbox cards, info strip), identity profile choice (temporary vs persistent, simulation-only explanation), persistent-risk modal (seven risk rows, unchecked acknowledgement, disabled Continue until checked, Cancel), operation progress (real stage markers, lightweight ring/bar animation, indeterminate while scanning or for identity operations, measured determinate bar only for Cleaner file processing, Cancel safely for Cleaner), and completion (green icon only for genuine success; real fields; purple fingerprint/Simulated only for identity; failed/cancelled variants; View Details, Return to Game/Backups).
+- Management pages with minimal sidebar: Profiles (active session and End session, real saved profiles, Open/Restore/Remove, statuses, dates, types), Backups (real Cleaner and profile safety backups, metadata, Verify integrity with SHA-256, Restore, Delete, confirmation, real error reporting), Settings (app session, folders/backup settings, legacy Advanced tools, honest about text).
+- Fixes found during development: FlowMixin restore callback collision renamed to `_backup_restore_done`; unused/dead UI helper and unused test variable removed; cleaner result adds explicit Verified changes and Errors rows; backup tests aligned with real restore semantics (consumed restored backups disappear; profile restore/delete create safety backups).
+- Artwork cropped from the supplied reference into `ui/assets/`; no Roblox logo; Pillow used only as a development tool for cropping and screenshot capture.
+
+### Verification
+
+- **283 tests OK** (`Ran 283 tests in 48.904s` during the final build), `ruff check src tests scripts --select F,E9` pass. `tests/test_ui_flow.py` has 14 tests covering all flow and management paths named above; legacy 14 UI smoke tests including 150% layout pass.
+- `scripts/verify_lifecycles.py` exit 0 with unchanged results (14 fixture files cleaned and matched by SHA-256, byte-identical restore, tamper refused, temporary simulated storage discarded across processes, persistent simulated storage reloaded).
+- Visual QA: every redesigned screen was captured at 100% scaling from the actual Tk app in mock mode via a temporary PrintWindow driver, inspected and iterated against the reference (home shield/card alignment, banner fit, card corners, progress centering, warning layout, result rows, profiles/backups/settings). `docs/screenshots/` replaced with the 1.7.0 captures; stale screenshots removed.
+- Packaged 1.7.0 exe: 15,621,724 bytes, SHA-256 `aec2cf28f138b0985542db98cb5642f86ebb8867c7d36bba06d9fcc60afcbff1`; zip 15,330,833 bytes, SHA-256 `55d58126908eba5f16de15f8883a3a6496bc6e008e9a7e2e0a005a4f8ffa8624`. Copied outside the project: `--version` = 1.7.0; headless mock diagnostics exit 0; mock-mode GUI launched and its actual 1160x740 home window captured from outside the process with bundled artwork and v1.7.0 footer.
+- Limits: packaged-exe interaction beyond the home screen was not driven by hand; clicking the Windows taskbar minimize/restore button by hand was not exercised (the minimize/deiconify round-trip and frameless/taskbar style restoration were checked programmatically in the real Tk app); real-host Cleaner cleaning, real Hyper-V/vTPM execution and guest-side identity observation remain unverified/unsupported as before; non-100% DPI by eye was not checked. GitHub push/release was not possible because no remote or credentials exist.
+
+### Independent audit follow-up (1.7.0)
+
+An independent auditor reviewed the worktree before commit. Findings fixed and re-verified:
+
+- **Stale binary:** source fixes and the final package were rebuilt and re-verified after the audit; hashes above are final.
+- **False restore copy:** Cleaner restore results now state whether files remain in the backup or the empty backup entry was removed, and the cancelled-restore subtitle states that restored files stay in place while unrestored files stay in the backup. Profile restore results state that the consumed backup was removed and that a safety backup of any replaced profile stays under Backups. Failure copy no longer claims a backup was kept.
+- **Diagnostics reload cost:** Cleaner completion now renders diagnostics only when the Diagnostics page is visible, preserving the startup-cost fix.
+- **Failed stage indicator:** an error now marks the failed stage on the progress screen, updates the title/detail, and keeps that state visible for 0.9 s before the result screen opens.
+- **CLI help crash:** unescaped `%TEMP%` in argparse help was fixed; `--help` exits 0 in source and packaged builds.
+- **Dead code and coupling:** removed unused legacy sidebar methods (`_build_sidebar`, `_nav_button`), `_set_progress_steps`, `_game_status_info`, dead ring-icon logic, unused state fields, and unused `_action_btn`/`_pill`/`_back_btn` parameters; UI installation detection now uses public `CleanerService.detect_installations()`.
+- **Not changed in this pass (quality follow-up, not release-blocking):** `ui/app.py` and `ui/flow.py` remain large mixed modules with some duplicated card/status scaffolding and a single busy flag shared across mixins. A future refactor should split page modules, centralize the operation gate and add 150% layout assertions for the new management pages.
+- **Audit scope note:** the structured scores from the auditor were low on design/quality because of the monolith size and dead code; the functional, honesty and packaging findings above were fixed, and the remaining refactor was deferred to avoid replacing working backend behavior late in the release.

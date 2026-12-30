@@ -4,9 +4,11 @@ A lightweight Windows desktop app for safe game maintenance and simulated identi
 
 **Minimalistic in operation. Informative in presentation. Reliable underneath.**
 
-Version 1.6.1. Windows 10 or 11, 64-bit. No Python installation is needed for the packaged app.
+Version 1.7.0. Windows 10 or 11, 64-bit. No Python installation is needed for the packaged app.
 
 ![Game selection screen](docs/screenshots/home.png)
+
+Version 1.7.0 introduces a redesigned game-first interface: a compact dark window with a custom title bar, near-black backgrounds, charcoal rounded panels, muted purple accents, a footer status line with the app version, and dedicated management pages for Profiles, Backups and Settings.
 
 ## Overview
 
@@ -16,6 +18,8 @@ Hardware Identity Sandbox has two independent tools for supported games:
 2. **Identity Sandbox** stores **simulated** hardware profiles as app data. It does not start a virtual machine, does not isolate an operating system or software, and does not change what Windows, games or other programs see. It never changes your physical PC, TPM, MAC addresses or Windows settings.
 
 The app never edits your host hardware identity. It does not bypass anti-cheat, licensing or platform checks. Do not use it to evade game bans or platform restrictions.
+
+![Game function screen](docs/screenshots/game-functions.png)
 
 ## Function status (verified behaviour)
 
@@ -32,7 +36,7 @@ Do not treat the identity profiles as a working spoofing or anti-cheat tool. The
 
 ## Download and launch
 
-1. Download `HWIdentitySandbox-1.6.1-win64.zip` from the latest GitHub release (not yet published; see the handover notes).
+1. Download `HWIdentitySandbox-1.7.0-win64.zip` from the latest GitHub release (not yet published; see the handover notes).
 2. Extract the ZIP to any folder (for example `Desktop\HWIdentitySandbox`).
 3. Run `HWIdentitySandbox.exe`.
 
@@ -46,24 +50,34 @@ Requirements: Windows 10 or 11 (64-bit), about 100 MB free disk space for the ap
 |---|---|
 | ![Games](docs/screenshots/home.png) | ![Functions](docs/screenshots/game-functions.png) |
 
-| Persistent profile warning | Completion screen |
+| Identity profile selection | Persistent profile warning |
 |---|---|
-| ![Warning](docs/screenshots/persistent-warning.png) | ![Result](docs/screenshots/result.png) |
+| ![Identity profiles](docs/screenshots/identity-profiles.png) | ![Warning](docs/screenshots/persistent-warning.png) |
 
-![Profiles and backups](docs/screenshots/profiles-backups.png)
+| Operation progress | Cleaner completion |
+|---|---|
+| ![Progress](docs/screenshots/progress.png) | ![Result](docs/screenshots/result.png) |
 
-Screenshots show mock mode with `--mock-cleaner` fixture data. No real game files or physical identifiers are shown.
+| Simulated identity result | Profiles |
+|---|---|
+| ![Identity result](docs/screenshots/result-identity.png) | ![Profiles](docs/screenshots/profiles.png) |
+
+| Backups | Settings |
+|---|---|
+| ![Backups](docs/screenshots/backups.png) | ![Settings](docs/screenshots/settings.png) |
+
+Screenshots show the real Tk application in mock mode with `--mock-cleaner` fixture data captured by the development screenshot driver at 100% scaling. No real game files or physical identifiers are shown.
 
 ## How to use
 
 Normal workflow: **Open app → Select game → Select function → View result**.
 
-1. On **Choose a game**, check the status badge: `Ready`, `Not Installed`, `Requires Attention` or `Unavailable`.
-2. Open a game card to see its two independent tools.
-3. For cleaning, check the explanation, choose **Run Cleaner** and confirm on a real host. A Backup is created first. Read the result screen.
-4. For identity profiles, choose **Temporary Profile** or **Persistent Profile** and press **Activate**. This only creates or loads a simulated profile record in the app.
-5. Use **Profiles & Backups** in the sidebar to view or end the app session, activate or remove persistent simulated profiles, and restore or delete backups.
-6. **Advanced** (Workspace, Cleaner, Saved profiles, Compatibility, Diagnostics) keeps the detailed controls from earlier versions.
+1. On **Choose a game**, check the card status (`Installed · Ready`, `Not installed` or a detection attention message). Installation status is detected read-only and is not hardcoded. The first ready game is highlighted.
+2. Open a game card to see its banner and two independent cards: **Cleaner** and **Identity Sandbox**, plus the compact information strip beneath them.
+3. For cleaning, open the Cleaner card. The progress screen shows real stages and a measured bar once files are being processed (indeterminate while scanning). Choose **Cancel safely** if needed, then read the completion screen.
+4. For identity profiles, open the Identity Sandbox card and choose **Temporary Identity Profile** or **Persistent Identity Profile**. Temporary profiles are app-session records; persistent profiles require the risk acknowledgement. Both create simulated app data only.
+5. Use the footer links or the management sidebar (**Games**, **Profiles**, **Backups**, **Settings**) to view or end the app session, open, restore or remove persistent simulated profiles, and verify, restore or delete backups.
+6. Detailed legacy controls (Workspace, Cleaner, Saved profiles, Compatibility, Diagnostics) remain available under **Settings → Advanced tools**.
 
 ### Cleaner
 
@@ -72,7 +86,7 @@ Normal workflow: **Open app → Select game → Select function → View result*
 - **Robrun (ROB RUN):** `LocalLow\Kefir\ROB RUN` player logs, Robrun cache files, temp files and crash dumps.
 - **Protected:** saves, settings, credentials, game binaries, anti-cheat folders and unrelated apps.
 - **Backup:** created automatically with per-file SHA-256 checksums before any file is removed.
-- **Undo:** restore the backup from **Profiles & Backups → Cleaner backups...**. Backups stay until you delete them or a retention limit removes them.
+- **Undo:** restore the backup from the **Backups** page. Restoring consumes the restored files from that backup; the backup entry is removed when fully consumed. Backups stay until you restore, delete them, or a retention limit removes them.
 - **Restart:** not required. **Reversible:** yes, while the backup exists.
 
 ### Identity Sandbox (simulation only)
@@ -81,8 +95,9 @@ Normal workflow: **Open app → Select game → Select function → View result*
 - **What it does not do:** it does **not** start a VM, isolate any process, redirect hardware queries, or change what games, Windows or other software see. It never changes physical hardware, TPM, MAC addresses or Windows settings.
 - **Temporary Profile:** an app-session-only simulated record. It is discarded when you end the session, the app restarts or a stale session is found at startup. No risk acknowledgement is needed.
 - **Persistent Profile:** a simulated record saved in the app's profile library. It persists across app restarts until you explicitly remove it. Activation requires the risk acknowledgement each time.
-- **End session** in Profiles & Backups or on the result screen discards temporary simulated profiles. Persistent profiles stay in the library.
-- **Export:** the Hyper-V script under Advanced is export-only and unverified. It applies only static MAC addresses and optional vTPM to a new empty VM; it does not set the other identifiers inside a guest OS. See [docs/HYPERV_VTPM.md](docs/HYPERV_VTPM.md).
+- **End session** on the **Profiles** page or the identity result screen discards temporary simulated profiles. Persistent profiles stay in the library.
+- **Open / Restore / Remove:** the **Profiles** page activates an existing persistent simulated profile (with the risk acknowledgement), restores a profile from its latest safety backup, or removes it with confirmation. Removing or restoring creates a safety backup first.
+- **Export:** the Hyper-V script under **Settings → Advanced tools → Workspace** is export-only and unverified. It applies only static MAC addresses and optional vTPM to a new empty VM; it does not set the other identifiers inside a guest OS. See [docs/HYPERV_VTPM.md](docs/HYPERV_VTPM.md).
 
 ### Persistent profile risk acknowledgement
 
@@ -92,24 +107,22 @@ Before a persistent profile is activated, the app shows a warning with these poi
 
 The **I Understand — Continue** button stays disabled until the box is ticked. The warning explains:
 
-- differences between temporary and persistent profiles, and the fact that this app does not create a VM or isolated OS;
-- possible software compatibility problems if a profile is later used in a virtualised environment;
-- licensing or activation checks that may fail or treat a virtual machine as a new device;
-- sign-in and authentication challenges;
-- extra disk, memory, admin and virtualization requirements for Hyper-V/vTPM on a suitable host;
-- possible loss of data inside a virtual machine;
-- reboot needs after virtualization or vTPM changes on that host;
-- backup limits (app profiles and cleaner files only, not guest systems, game installs or saves);
-- possible conflicts with third-party terms of service;
-- that the Hyper-V export is unverified and applies only MAC addresses and vTPM, not the other simulated identifiers inside a guest OS.
+- **Compatibility:** simulated values are app data only; no VM or OS isolation exists, so game/software compatibility is neither provided nor tested.
+- **Licensing:** nothing is written to Windows or firmware, so activation is unaffected. A separately exported VM may be treated as a new device and need re-activation.
+- **Authentication:** games, anti-cheat and sign-in services do not see these values. A separate VM may be challenged as an unfamiliar device.
+- **System and environment:** a separate VM needs Hyper-V, a vTPM, extra disk space, memory and administrator rights. Windows Home cannot run it. This app does not require a restart.
+- **Data loss:** profiles can be removed or replaced by a restore. App backups cover simulated profiles and Cleaner files only; they do not protect a guest OS, game installs or game saves.
+- **Backup and restoration:** backups stay local and can expire under retention limits. Restoring can replace current profile data. Hyper-V export is export-only and unverified; it applies only MAC addresses and vTPM to a new VM, not the other simulated identifiers inside a guest OS.
+- **Third-party terms:** using modified or virtualised environments may conflict with third-party terms of service. You are responsible for how you use exported data.
 
 The warning cannot be bypassed through ordinary navigation. This app does not claim persistent profiles are universally compatible or risk-free.
 
 ### Backups and restoration
 
-- **Cleaner backups:** verified by SHA-256 before restore; restore never overwrites an existing file. Restore is per file: intact files can be restored, a damaged file is refused with an error and left in the backup, and the backup is kept. Use **Verify all** first to detect damage before restoring.
-- **Profile backups:** saved automatically before a persistent profile is edited or removed; restore from **Profiles & Backups → Profile backups...**.
-- Backups stay on disk across app restarts. They are not silently deleted.
+- **Backups page:** lists real Cleaner backups and profile safety backups with game or environment, title, creation date, size, associated operation, and **Restore** and **Delete** buttons. **Verify integrity** checks every recorded SHA-256 checksum and reports Cleaner and profile counts and failures. No fictional or demonstration backup rows are created in production builds.
+- **Cleaner backups:** verified by SHA-256 before restore; restore never overwrites an existing file. Restore is per file: intact files can be restored, a damaged file is refused with an error and left in the backup. Restored files are removed from the backup, so a fully restored backup disappears from the list. Use **Verify integrity** first to detect damage before restoring.
+- **Profile backups:** saved automatically before a persistent profile is edited or removed; restore or delete them from the **Backups** page. Restoring a profile backup replaces the current profile (a safety backup is created first) and consumes the restored backup; deleting asks for confirmation and also keeps a safety backup.
+- Backups stay on disk across app restarts unless restored or deleted. Retention limits apply to Cleaner backups.
 - Insufficient disk space is checked before a cleaner run starts.
 - Backups are stored in the app data folder (`%LOCALAPPDATA%\HWIdentitySandbox` by default, or the folder chosen with `--data-dir`).
 
@@ -124,7 +137,7 @@ If automatic detection fails, use **Folders...** on the game screen to add a cus
 
 ## Artwork
 
-The bundled cover images in `src/hw_identity_sandbox/ui/assets/` (`rust.png`, `robrun.png`) are original abstract placeholder art made for this repository because the provided mockup and ROB RUN artwork files were not present in the working environment. They are bundled locally, loaded without internet access and shown at their original 16:9 aspect ratio. Replace these two files with the approved artwork (same file names, 16:9) to change the covers; no code change is needed.
+The bundled cover and banner images in `src/hw_identity_sandbox/ui/assets/` (`robrun.png`, `rust.png`, `robrun-banner.png`, `rust-banner.png`) were cropped from the supplied definitive UI reference image using a development-only Pillow script. They contain the ROB RUN artwork specified by the reference and Rust artwork; no Roblox logo is used. They are bundled locally, loaded without internet access and shown at their original aspect ratio. Replace these files with approved artwork (same file names) to change the covers; no code change is needed. Pillow is not a runtime or build dependency.
 
 ## Security and privacy
 
@@ -142,6 +155,7 @@ The bundled cover images in `src/hw_identity_sandbox/ui/assets/` (`rust.png`, `r
 - **Game shows "Not Installed":** automatic detection did not find an approved folder. Use **Folders...** and select the game folder that contains `RustClient.exe` or `Robrun.exe`.
 - **Restore refuses to overwrite:** a file at the original path now exists. Move or rename it, then restore again. The backup is kept.
 - **Persistent profile warning will not continue:** tick the acknowledgement checkbox first.
+- **Navigation:** the footer always links to Profiles, Backups and Settings. On management pages, use the sidebar to switch between Games, Profiles, Backups and Settings.
 - **Identity values are not visible in a game or diagnostic tool:** expected. Identity profiles are simulation data only; this app does not create an isolated OS or intercept hardware queries.
 - **App says an operation is running:** wait for it to finish or use Cancel on the progress screen. Only one operation runs at a time.
 - **Reset app data:** close the app and remove `%LOCALAPPDATA%\HWIdentitySandbox`. This deletes profiles and backups.
@@ -168,7 +182,7 @@ Test-only options: `--mock-inventory` uses fake hardware data. `--mock-cleaner` 
 
 ## Verification status
 
-Version 1.6.1: **279 automated tests pass** (`Ran 279 tests in 43.019s ... OK` in the final build), `ruff --select F,E9` passes. `scripts/verify_lifecycles.py` exited 0: a child process cleaned 14 fixture files, all 14 backup files matched the original SHA-256 hashes, a second child process restored all 14 files byte-identically, a damaged backup file was refused with intact files restored byte-identically and the backup kept, and the profile storage check confirmed temporary simulated profile expiry and persistent simulated profile reload across two processes. The packaged 1.6.1 executable was copied outside the project folder, launched with mock data and `--mock-cleaner`, and visually checked: game selection, game functions (SIMULATION ONLY label), persistent warning dialog, simulated-profile result screen and Profiles & Backups. `--version` returned `Hardware Identity Sandbox 1.6.1`. Headless diagnostics exited 0. Build SHA-256: `705009becf7f5c793c7cd5aa1fe976e04799d1a256641da9cf394c7a42c8095f` (`HWIdentitySandbox.exe`, 15,193,639 bytes); archive SHA-256: `3251e5ef145ef4d35578ed84c0e08fa7ac7f01badc8a531a9ba8e2a4bdf6a8e2` (`HWIdentitySandbox-1.6.1-win64.zip`, 14,903,165 bytes). Real Hyper-V/vTPM execution and a real isolated identity environment are not implemented or verified; real non-fixture cleaning and non-100% DPI by eye are not verified here. See [docs/LIFECYCLE_VERIFICATION.md](docs/LIFECYCLE_VERIFICATION.md), [docs/TESTING.md](docs/TESTING.md) and [docs/QA_REPORT.md](docs/QA_REPORT.md).
+Version 1.7.0: **283 automated tests pass** (`Ran 283 tests in 48.904s ... OK` in the final build), `ruff check src tests scripts --select F,E9` passes. `scripts/verify_lifecycles.py` exited 0: a child process cleaned 14 fixture files, all 14 backup files matched the original SHA-256 hashes, a second child process restored all 14 files byte-identically, a damaged backup file was refused with intact files restored byte-identically and the backup kept, and the profile storage check confirmed temporary simulated profile expiry and persistent simulated profile reload across two processes. Visual QA: all redesigned screens were captured at 100% scaling from the actual Tk app in mock mode with fixture data (development driver; not the packaged exe) and compared with the supplied reference; see the screenshots in `docs/screenshots/`. The packaged 1.7.0 executable was copied outside the project folder: `--version` returned `Hardware Identity Sandbox 1.7.0`; `--help` exited 0; headless mock diagnostics exited 0; the GUI launched in mock mode and its actual home window (1160x740) was captured from outside the process, showing bundled artwork, new chrome and the `v1.7.0` footer. Build SHA-256: `aec2cf28f138b0985542db98cb5642f86ebb8867c7d36bba06d9fcc60afcbff1` (`HWIdentitySandbox.exe`, 15,621,724 bytes); archive SHA-256: `55d58126908eba5f16de15f8883a3a6496bc6e008e9a7e2e0a005a4f8ffa8624` (`HWIdentitySandbox-1.7.0-win64.zip`, 15,330,833 bytes). Real Hyper-V/vTPM execution and a real isolated identity environment are not implemented or verified; real non-fixture cleaning, packaged-exe interaction beyond the home screen, manual taskbar minimize/restore by hand, and non-100% DPI by eye are not verified here. GitHub publication was not possible because no remote or GitHub credentials exist in this workspace. See [docs/LIFECYCLE_VERIFICATION.md](docs/LIFECYCLE_VERIFICATION.md), [docs/TESTING.md](docs/TESTING.md) and [docs/QA_REPORT.md](docs/QA_REPORT.md).
 
 ## Documentation
 

@@ -1,10 +1,16 @@
 # Architecture
 
-Version 1.6.1, 2026-12-30. This document describes the current design, not a future plan. Read it before changing data models, session behaviour or export output.
+Version 1.7.0, 2026-12-30. This document describes the current design, not a future plan. Read it before changing data models, session behaviour or export output.
 
-Version 1.6.1 scope correction: the "environment"/session is an app session for simulated profiles only. No VM or isolated OS exists. The identity profiles are simulated data records; they are not virtualised hardware identity visible to games or Windows. The Cleaner file engine was independently verified with `scripts/verify_lifecycles.py` (see `docs/LIFECYCLE_VERIFICATION.md`). The game-first UI labels the Identity Sandbox as simulation only and uses "app session" wording.
+Version 1.7.0 scope correction (unchanged): the "environment"/session is an app session for simulated profiles only. No VM or isolated OS exists. The identity profiles are simulated data records; they are not virtualised hardware identity visible to games or Windows. The Cleaner file engine was independently verified with `scripts/verify_lifecycles.py` (see `docs/LIFECYCLE_VERIFICATION.md`). The UI labels the Identity Sandbox as simulation only and uses "app session" wording.
 
-Version 1.6.0 adds the game-first interface in `ui/flow.py` (`FlowMixin` mixed into `SandboxApp`) and bundled cover assets in `ui/assets/` (listed in `HWIdentitySandbox.spec` datas). Detailed pages from earlier versions remain under Advanced. Background work uses worker threads with main-thread polling (`after`) and never calls Tk from a worker. Progress values come from real `CleanerService.clean` progress callbacks.
+Version 1.7.0 adds the reference-faithful visual redesign. `ui/app.py` now builds a compact 1160x740 (minimum 1040x680) borderless window with a custom draggable title bar (brand mark, title/subtitle, minimize, close), Windows taskbar/Alt+Tab presence via `WS_EX_APPWINDOW`, and a footer showing real status, Profiles/Backups/Settings links and the version pill. `FlowMixin` in `ui/flow.py` builds the primary pages `home`, `game`, `identity`, `progress`, `result`, `profiles`, `backups` and `settings`, plus the persistent-risk modal; the management pages and legacy detail pages show a minimal Games/Profiles/Backups/Settings sidebar. `ui/widgets.py` supplies `RoundedCard` (canvas-painted charcoal panel with thin border and slightly rounded corners plus an embedded body frame). `ui/icons.py` draws minimalist canvas line icons at runtime. All of these use only Tk and the standard library.
+
+Primary flow: game card -> game function screen (Cleaner / Identity Sandbox cards, independent) -> identity profile choice -> persistent warning when needed -> progress -> result. Background jobs use worker threads that put `stage`/`progress`/`done`/`error`/`cancelled` messages on a queue; the main thread polls with `after` and never blocks. Cleaner progress is indeterminate during scanning and determinate only from `CleanerService.clean` progress callbacks (`done/total`); identity operations are indeterminate. Progress stages are real worker step markers (Cleaner: scanning, free-space check, backup/removal; identity: identifier generation, save, result preparation). Results, backup rows and profile rows come from service data; backup restore/delete call the existing backend and refresh views. On Windows taskbar restore, the frameless style is re-applied after the window returns to normal state.
+
+Bundled artwork in `ui/assets/` (`robrun.png`, `rust.png`, `robrun-banner.png`, `rust-banner.png`) was cropped from the supplied reference using development-only Pillow, listed in `HWIdentitySandbox.spec` datas and loaded through local `PhotoImage` objects. Pillow is not imported at runtime.
+
+Version 1.6.0 introduced the game-first interface; detailed pages from earlier versions remain under Settings > Advanced tools.
 
 ## 1. Goals and non-goals
 
@@ -59,10 +65,13 @@ Why not .NET/WPF or WinUI? The development machine had .NET runtimes but no .NET
 | `service.py` | Application state machine | `SandboxService`. The only place that mutates environment/profile state. |
 | `cli.py` | Argument parsing and entry | GUI by default; `--diagnostics`/`--report-out` headless; `--mock-inventory`; `--mock-cleaner` (isolated synthetic Cleaner fixture inside a temp data folder). |
 | `__main__.py` | `python -m hw_identity_sandbox` entry | Uses relative import, which is fine for `-m`. |
-| `ui/app.py` | Tkinter window and pages | Thin over `SandboxService`. No business rules beyond confirmations and dialogs. |
+| `ui/app.py` | Tkinter window, chrome and legacy pages | Thin over `SandboxService`. Custom title bar, footer, page switching (`_show_page`), taskbar style, dialogs. No business rules beyond confirmations and dialogs. |
+| `ui/flow.py` | Redesigned primary flow and management pages | `FlowMixin`: home, game, identity, progress, result, profiles, backups, settings, persistent warning; real backend callbacks and stage tracking. |
+| `ui/widgets.py` | Reusable rounded panel widget | `RoundedCard` painted on a Canvas with an embedded body frame. |
+| `ui/icons.py` | Canvas line icons | Minimal purple/muted icons drawn without image dependencies. |
 | `ui/theme.py` | Palette and font names | Single source for UI colours. |
 | `packaging/launcher.py` | PyInstaller entry | Absolute import: PyInstaller executes its entry as a top-level module. |
-| `packaging/version_info.txt` | Windows file version resource | Product and file version 1.5.0. |
+| `packaging/version_info.txt` | Windows file version resource | Product and file version 1.7.0. |
 | `HWIdentitySandbox.spec` | Build definition | Points at `packaging/launcher.py` with `pathex=['src']`; bundles `cryptography` with hidden imports for its exceptions, AES-GCM and scrypt modules; excludes unused standard-library modules and uses `optimize=1`. |
 
 Dependency direction:

@@ -342,6 +342,11 @@ class CleanerService:
             self.env, installations, self.data_dir, isolation_root=self.isolation_root
         )
 
+    def detect_installations(self) -> tuple[DetectedInstallation, ...]:
+        """Read-only detection of supported game installations using current settings."""
+        installations, _rules = self._current_rules()
+        return tuple(installations)
+
     # ------------------------------------------------------------------ settings helpers
     def custom_paths(self) -> dict[str, tuple[Path, ...]]:
         settings, _warnings = load_settings(self.data_dir)

@@ -1,7 +1,9 @@
-"""Tests for the game-first interface: selection, functions, progress, warning and management.
+"""Tests for the redesigned game-first interface.
 
-All fixtures use temporary folders and a fake registry. No real game or host
-location is touched.
+Covers game selection, independent functions, identity profile choice, the
+persistent risk acknowledgement, real progress states, results, profile
+management and backup management. All fixtures use temporary folders and a
+fake registry. No real game or host location is touched.
 """
 
 from __future__ import annotations
@@ -9,6 +11,7 @@ from __future__ import annotations
 import gc
 import tempfile
 import time
+import tkinter as tk
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -33,10 +36,27 @@ def write(path: Path, data: bytes = b"fixture") -> Path:
     return path
 
 
+def gather_texts(widget) -> str:
+    texts: list[str] = []
+
+    def gather(current):
+        for child in current.winfo_children():
+            if isinstance(child, (tk.Label, tk.Button, tk.Checkbutton, tk.Radiobutton)):
+                try:
+                    value = str(child.cget("text"))
+                    if value:
+                        texts.append(value)
+                except tk.TclError:
+                    pass
+            gather(child)
+
+    gather(widget)
+    return "\n".join(texts)
+
+
 class UiFlowTests(unittest.TestCase):
     def setUp(self):
         try:
-            import tkinter as tk  # noqa: F401
             from hw_identity_sandbox.ui.app import SandboxApp
         except Exception as exc:  # pragma: no cover
             self.skipTest(f"Tkinter is not available: {exc}")
@@ -144,77 +164,111 @@ class UiFlowTests(unittest.TestCase):
             time.sleep(0.01)
         self.fail(f"Flow operation did not finish (page={self.app.current_page})")
 
-    def test_home_shows_supported_games_artwork_status_and_functions(self):
+    def _open_identity(self, game_id: str = "rust") -> None:
+        app = self.app
+        self._wait_game_status()
+        app._open_game(game_id)
+        self._pump()
+        app._flow_identity_card_btn.invoke()
+        self._pump()
+        self.assertEqual(app.current_page, "identity")
+
+    # ------------------------------------------------------------------ selection and functions
+    def test_home_shows_supported_games_artwork_status_and_opens_game(self):
         app = self.app
         self._wait_game_status()
         self.assertEqual(app.current_page, "home")
         self.assertEqual(set(app.game_cards), {"rust", "robrun"})
         self.assertIsNotNone(app._art_image("rust.png", 2))
         self.assertIsNotNone(app._art_image("robrun.png", 2))
-        self.assertEqual(app.game_cards["rust"]["badge"].cget("text"), "Ready")
-        # Robrun is present through the fake uninstall entry.
-        self.assertEqual(app.game_cards["robrun"]["badge"].cget("text"), "Ready")
-        self.assertIn("Open Rust", app.game_cards["rust"]["button"].cget("text"))
-        # Selecting a card opens the game function screen.
+        self.assertIsNotNone(app._art_image("robrun-banner.png", 1))
+        self.assertEqual(app.game_cards["rust"]["badge"].cget("text"), "Installed · Ready")
+        self.assertEqual(app.game_cards["robrun"]["badge"].cget("text"), "Installed · Ready")
+        # Navigation arrow opens the game function screen.
         app.game_cards["rust"]["button"].invoke()
         self._pump()
         self.assertEqual(app.current_page, "game")
         self.assertEqual(app._selected_game, "rust")
+        # Home has no management sidebar; footer status and version are present.
+        self.assertEqual(app.footer_status_var.get(), "Rust detected (read-only)")
+        self.assertTrue(app.footer_status_var.get())
+        self.assertTrue(app.footer_dot.winfo_exists())
 
-    def test_game_screen_explains_cleaner_and_identity_independently(self):
+    def test_game_screen_keeps_cleaner_and_identity_independent(self):
         app = self.app
         self._wait_game_status()
         app._open_game("rust")
         self._pump()
-        texts = []
-
-        import tkinter as tk
-
-        def gather(widget):
-            for child in widget.winfo_children():
-                if isinstance(child, (tk.Label, tk.Button, tk.Radiobutton)):
-                    try:
-                        texts.append(str(child.cget("text")))
-                    except tk.TclError:
-                        pass
-                gather(child)
-
-        gather(app.pages["game"])
-        joined = "\n".join(texts)
-        self.assertIn("Run Cleaner", joined)
-        self.assertIn("Temporary Profile", joined)
-        self.assertIn("Persistent Profile", joined)
-        self.assertIn("Activate Temporary Profile", joined)
-        self.assertIn("SHA-256", joined)
-        self.assertIn("Restart", joined)
-        self.assertIn("does not touch the physical hardware", joined)
-        # Identity claims must stay honest: simulation only, no VM or OS isolation.
+        joined = gather_texts(app.pages["game"])
+        self.assertIn("Cleaner", joined)
+        self.assertIn("Identity Sandbox", joined)
+        self.assertIn("Removes approved logs, caches and temporary files for Rust.", joined)
         self.assertIn("SIMULATION ONLY", joined)
-        self.assertIn("does not start a virtual machine or isolate software", joined)
-        self.assertIn("games or Windows do not see these values", joined)
-        self.assertIn("Hyper-V export in Advanced is unverified", joined)
-        self.assertNotIn("Creates an isolated simulated hardware profile", joined)
-        # Selecting persistent changes the launch button label only; it does not run anything.
-        app._flow_profile_var.set("persistent")
-        app._update_flow_launch_button()
-        self.assertEqual(app._flow_launch_btn.cget("text"), "Activate Persistent Profile")
+        self.assertIn("no VM, OS isolation or hardware change", joined)
+        self.assertIn("Verified backup before removal", joined)
+        self.assertIn("No isolated VM or OS", joined)
+        # Cleaner card opens the Cleaner flow; Identity card opens profile choice.
         self.assertFalse(app._flow_busy)
+        app._flow_identity_card_btn.invoke()
+        self._pump()
+        self.assertEqual(app.current_page, "identity")
+        joined_identity = gather_texts(app.pages["identity"])
+        self.assertIn("Temporary Identity Profile", joined_identity)
+        self.assertIn("Persistent Identity Profile", joined_identity)
+        self.assertIn("Recommended", joined_identity)
+        self.assertIn("No VM, OS isolation or hardware change", joined_identity)
+        self.assertIn("No virtual machine or isolated operating system exists", joined_identity)
+        self.assertIn("games or Windows do not see these values", joined_identity)
+        self.assertIn("No risk acknowledgement needed", joined_identity)
+        self.assertIn("Requires risk acknowledgement", joined_identity)
+        self.assertIsNone(self.service.current_profile)
         self.assertEqual(self.service.saved_profiles, [])
-        self.assertEqual(len(app._game_body.winfo_children()), 1)
+        self.assertFalse(app._flow_busy)
 
+    def test_progress_stages_and_percentage_come_from_measured_values(self):
+        app = self.app
+        self._wait_game_status()
+        app._open_game("rust")
+        app._show_page("progress")
+        app._flow_busy = True
+        app._flow_stage_plan = [
+            "Scanning approved locations",
+            "Checking free space for backup",
+            "Backing up and removing files",
+        ]
+        app._flow_stage_index = 0
+        app._flow_stage_failed = False
+        app._apply_flow_progress("Scanning approved locations", 0, 0, "")
+        self.assertEqual(app._flow_percent_var.get(), "")
+        self.assertEqual(str(app._flow_progress_bar.cget("mode")), "indeterminate")
+        self.assertIsNone(app._flow_ring_determinate)
+        app._apply_flow_progress("Backing up and removing files", 2, 4, "")
+        self.assertEqual(app._flow_percent_var.get(), "50%")
+        self.assertEqual(str(app._flow_progress_bar.cget("mode")), "determinate")
+        self.assertEqual(int(float(app._flow_progress_bar["value"])), 2)
+        self.assertAlmostEqual(app._flow_ring_determinate, 0.5)
+        self.assertEqual(app._flow_stage_index, 2)
+        app._flow_busy = False
+        app._show_page("game")
+
+    # ------------------------------------------------------------------ cleaner
     def test_cleaner_runs_alone_with_progress_result_and_verified_backup(self):
         app = self.app
         self._wait_game_status()
         app._open_game("rust")
         app._run_cleaner_flow("rust")
         self.assertEqual(app.current_page, "progress")
+        self.assertTrue(app._flow_busy)
         self._wait_flow()
         self.assertEqual(app.current_page, "result")
         result = app._flow_result
         self.assertEqual(result["status"], "Completed")
         self.assertEqual(result["operation"], "Cleaner")
-        # Rust output log, shader cache and the two temp files are cleaned.
-        self.assertEqual(result["fields"][2], ("Files processed", "4"))
+        fields = dict(result["fields"])
+        self.assertEqual(fields["Status"], "Completed")
+        self.assertEqual(fields["Files processed"], "4")
+        self.assertEqual(fields["Restart Required"], "No")
+        self.assertIn("SHA-256", fields["Backup"])
         self.assertTrue(result["backup_id"])
         for path in self.temp_files:
             self.assertFalse(path.exists(), path)
@@ -225,6 +279,11 @@ class UiFlowTests(unittest.TestCase):
         # Running Cleaner did not create or activate an identity profile.
         self.assertIsNone(self.service.current_profile)
         self.assertEqual(self.service.saved_profiles, [])
+        # Result screen labels and buttons.
+        joined = gather_texts(app.pages["result"])
+        self.assertIn("Cleanup completed", joined)
+        self.assertIn("View Details", joined)
+        self.assertIn("Return to Game", joined)
         # Backup verifies and restores all files.
         report = self.cleaner.verify_backups()
         self.assertEqual((report.verified, report.failed), (1, 0), report.issues)
@@ -254,24 +313,31 @@ class UiFlowTests(unittest.TestCase):
             self._wait_flow()
         self.assertEqual(app.current_page, "result")
         self.assertEqual(app._flow_result["status"], "Cancelled")
+        joined = gather_texts(app.pages["result"])
+        self.assertIn("Operation cancelled", joined)
         for path in self.temp_files:
-            self.assertTrue(path.exists(), path)
+            self.assertTrue(path.exists())
         self.assertEqual(self.cleaner.list_backups(), [])
 
+    # ------------------------------------------------------------------ identity profiles
     def test_temporary_profile_lifecycle_and_close_environment(self):
         app = self.app
-        self._wait_game_status()
-        app._open_game("rust")
-        app._flow_profile_var.set("temporary")
-        app._on_launch_profile()
+        self._open_identity("rust")
+        app._identity_temp_btn.invoke()
         self._wait_flow()
         self.assertEqual(app.current_page, "result")
         self.assertIn("Temporary", app._flow_result["operation"])
         self.assertEqual(app._flow_result["status"], "Simulated only")
         fields = dict(app._flow_result["fields"])
         self.assertIn("no VM or isolated OS is running", fields["Scope"])
+        self.assertIn("Temporary simulated profile", fields["Profile Type"])
+        self.assertIn("App data only", fields["Changes Applied"])
+        self.assertEqual(fields["Restart Required"], "No")
         self.assertTrue(any("Simulation only" in warning for warning in app._flow_result["warnings"]))
         self.assertTrue(any("unverified" in warning for warning in app._flow_result["warnings"]))
+        joined = gather_texts(app.pages["result"])
+        self.assertIn("Temporary simulated profile active", joined)
+        self.assertNotIn("Cleanup completed", joined)
         profile = self.service.current_profile
         self.assertIsNotNone(profile)
         self.assertEqual(self.service.temporary_count, 1)
@@ -285,16 +351,27 @@ class UiFlowTests(unittest.TestCase):
         fields = dict(app._flow_result["fields"])
         self.assertIn("Session ended", fields["Status"])
 
-    def test_persistent_profile_requires_acknowledgement_and_persists(self):
+    def test_persistent_profile_warning_acknowledgement_and_persistence(self):
         app = self.app
-        self._wait_game_status()
-        app._open_game("rust")
-        app._flow_profile_var.set("persistent")
-        app._on_launch_profile()
+        self._open_identity("rust")
+        app._identity_persistent_btn.invoke()
         self._pump()
         warning = app._persistent_warning_window
         self.assertIsNotNone(warning)
         self.assertTrue(warning.winfo_exists())
+        warning_text = gather_texts(warning)
+        for phrase in (
+            "Risk Acknowledgement",
+            "Compatibility",
+            "Licensing",
+            "Authentication",
+            "System and environment",
+            "Data loss",
+            "Backup and restoration",
+            "Third-party terms",
+            "simulated identity",
+        ):
+            self.assertIn(phrase, warning_text)
         self.assertFalse(app._persistent_ack_var.get())
         self.assertEqual(str(app._persistent_continue_btn.cget("state")), "disabled")
         # The continuation cannot be triggered before the checkbox is selected.
@@ -313,9 +390,8 @@ class UiFlowTests(unittest.TestCase):
         self.assertEqual(self.service.saved_profiles, [])
 
         # Acknowledge and continue: a persistent profile is saved and active.
-        app._on_launch_profile()
+        app._identity_persistent_btn.invoke()
         self._pump()
-        self.assertIsNotNone(app._persistent_warning_window)
         app._persistent_ack_var.set(True)
         app._update_persistent_continue()
         app._persistent_continue_btn.invoke()
@@ -323,6 +399,11 @@ class UiFlowTests(unittest.TestCase):
         self._wait_flow()
         self.assertEqual(app.current_page, "result")
         self.assertIn("Persistent", app._flow_result["operation"])
+        self.assertEqual(app._flow_result["status"], "Simulated only")
+        fields = dict(app._flow_result["fields"])
+        self.assertIn("Persistent simulated profile", fields["Profile Type"])
+        self.assertIn("Not created", fields["Backup"])
+        self.assertEqual(fields["Restart Required"], "No")
         saved = self.service.saved_profiles
         self.assertEqual(len(saved), 1)
         profile_id = saved[0].profile_id
@@ -331,15 +412,17 @@ class UiFlowTests(unittest.TestCase):
         app._on_flow_close_environment()
         self.assertFalse(self.service.environment_active)
         self.assertEqual(len(self.service.saved_profiles), 1)
-        # Re-activation from the management page requires the warning again.
-        app._show_page("manage")
+        # Profiles page lists real data with actual active/inactive state.
+        app._show_page("profiles")
         self._pump()
-        rows = app._manage_tree.get_children()
-        self.assertEqual(rows, (profile_id,))
-        app._manage_tree.selection_set(profile_id)
-        app._update_manage_buttons()
-        self.assertEqual(str(app._manage_activate_btn.cget("state")), "normal")
-        app._manage_activate_btn.invoke()
+        self.assertEqual(len(app._profile_rows), 1)
+        row = app._profile_rows[0]
+        self.assertEqual(row["profile_id"], profile_id)
+        self.assertEqual(row["badge"].cget("text"), "Inactive")
+        self.assertEqual(set(row["buttons"]), {"open", "restore", "remove"})
+        self.assertEqual(str(row["buttons"]["restore"].cget("state")), "disabled")
+        # Re-activation from the management page requires the warning again.
+        row["buttons"]["open"].invoke()
         self._pump()
         self.assertIsNotNone(app._persistent_warning_window)
         app._persistent_ack_var.set(True)
@@ -351,12 +434,10 @@ class UiFlowTests(unittest.TestCase):
         self.assertEqual(self.service.current_profile.profile_id, profile_id)
         self.assertEqual(app._flow_result["game_id"], "rust")
 
-    def test_manage_page_removes_persistent_profile_with_backup(self):
+    def test_profiles_page_removes_persistent_profile_with_backup(self):
         app = self.app
-        self._wait_game_status()
-        app._open_game("rust")
-        app._flow_profile_var.set("persistent")
-        app._on_launch_profile()
+        self._open_identity("rust")
+        app._identity_persistent_btn.invoke()
         self._pump()
         app._persistent_ack_var.set(True)
         app._update_persistent_continue()
@@ -364,21 +445,125 @@ class UiFlowTests(unittest.TestCase):
         self._pump()
         self._wait_flow()
         self.assertEqual(len(self.service.saved_profiles), 1)
-        app._show_page("manage")
+        app._show_page("profiles")
         self._pump()
-        profile_id = self.service.saved_profiles[0].profile_id
-        app._manage_tree.selection_set(profile_id)
-        app._update_manage_buttons()
-        with patch("hw_identity_sandbox.ui.app.messagebox.askyesno", return_value=False):
-            app._on_manage_remove()
+        # Remove from the profiles row.
+        remove_btn = app._profile_rows[0]["buttons"]["remove"]
+        with patch("hw_identity_sandbox.ui.flow.messagebox.askyesno", return_value=False):
+            remove_btn.invoke()
+        self._pump()
         self.assertEqual(len(self.service.saved_profiles), 1)
-        with patch("hw_identity_sandbox.ui.app.messagebox.askyesno", return_value=True):
-            app._on_manage_remove()
+        with patch("hw_identity_sandbox.ui.flow.messagebox.askyesno", return_value=True):
+            app._profile_rows[0]["buttons"]["remove"].invoke()
         self._pump()
         self.assertEqual(self.service.saved_profiles, [])
         self.assertTrue(self.service.list_profile_backups())
-        self.assertIn("Backups stay", app._manage_status_var.get())
+        self.assertIsNone(self.service.current_profile)
 
+    # ------------------------------------------------------------------ backups
+    def test_backups_page_lists_real_backups_verifies_restores_and_deletes(self):
+        app = self.app
+        self._wait_game_status()
+        app._open_game("rust")
+        app._run_cleaner_flow("rust")
+        self._wait_flow()
+        self.assertTrue(app._flow_result["backup_id"])
+        # A second cleanup creates a second real backup with its own checksums.
+        second_temp = write(self.env_temp / "Rust" / "second.tmp", b"second-cleanup")
+        app._run_cleaner_flow("rust")
+        self._wait_flow()
+        self.assertTrue(app._flow_result["backup_id"])
+        app._show_page("backups")
+        self._pump()
+        rows = [row for row in app._backup_rows if row["kind"] == "cleaner"]
+        self.assertEqual(len(rows), 2)
+        row = rows[0]
+        self.assertIn("Rust — Before Cleaner", row["title"])
+        self.assertEqual(row["operation"], "Cleaner")
+        self.assertIn("file(s)", row["meta"])
+        self.assertEqual(set(row["buttons"]), {"restore", "delete"})
+        joined = gather_texts(app.pages["backups"])
+        self.assertIn("Verify integrity", joined)
+        self.assertIn("Rust — Before Cleaner", joined)
+        # Integrity verification uses real checksums.
+        app._verify_all_backups()
+        self._pump()
+        self.assertIn("Integrity check passed", app._backups_status_var.get())
+        self.assertIn("Cleaner: 2 verified", app._backups_status_var.get())
+        # Restore through the real flow; result returns to Backups.
+        with patch("hw_identity_sandbox.ui.flow.messagebox.askyesno", return_value=True):
+            app._backup_rows[0]["buttons"]["restore"].invoke()
+        self.assertEqual(app.current_page, "progress")
+        self._wait_flow()
+        self.assertEqual(app.current_page, "result")
+        self.assertEqual(app._flow_result["status"], "Completed")
+        self.assertIn("Restore backup", app._flow_result["operation"])
+        joined_result = gather_texts(app.pages["result"])
+        self.assertIn("Backup restored", joined_result)
+        self.assertEqual(app._result_return_btn.cget("text"), "Return to Backups")
+        self.assertEqual(second_temp.read_bytes(), b"second-cleanup")
+        app._result_return_btn.invoke()
+        self._pump()
+        self.assertEqual(app.current_page, "backups")
+        # The restored backup was consumed; the other backup remains and can be deleted.
+        remaining = [row for row in app._backup_rows if row["kind"] == "cleaner"]
+        self.assertEqual(len(remaining), 1)
+        with patch("hw_identity_sandbox.ui.flow.messagebox.askyesno", return_value=True):
+            app._backup_rows[0]["buttons"]["delete"].invoke()
+        self._pump()
+        self.assertEqual([row for row in app._backup_rows if row["kind"] == "cleaner"], [])
+        self.assertEqual(self.cleaner.list_backups(), [])
+
+    def test_profile_backup_restore_and_delete_from_backups_page(self):
+        app = self.app
+        self._open_identity("rust")
+        app._identity_persistent_btn.invoke()
+        self._pump()
+        app._persistent_ack_var.set(True)
+        app._update_persistent_continue()
+        app._persistent_continue_btn.invoke()
+        self._pump()
+        self._wait_flow()
+        # A second saved profile gives two real safety backups to exercise restore and delete.
+        self.service.generate_profile()
+        self.service.save_current()
+        self.assertEqual(len(self.service.saved_profiles), 2)
+        app._show_page("profiles")
+        self._pump()
+        with patch("hw_identity_sandbox.ui.flow.messagebox.askyesno", return_value=True):
+            app._profile_rows[0]["buttons"]["remove"].invoke()
+        self._pump()
+        self.assertEqual(len(self.service.saved_profiles), 1)
+        with patch("hw_identity_sandbox.ui.flow.messagebox.askyesno", return_value=True):
+            app._profile_rows[0]["buttons"]["remove"].invoke()
+        self._pump()
+        self.assertEqual(self.service.saved_profiles, [])
+        self.assertEqual(len(self.service.list_profile_backups()), 2)
+        app._show_page("backups")
+        self._pump()
+        profile_rows = [row for row in app._backup_rows if row["kind"] == "profile"]
+        self.assertEqual(len(profile_rows), 2)
+        self.assertEqual(profile_rows[0]["operation"], "Identity Sandbox")
+        self.assertIn("Profile backup", profile_rows[0]["title"])
+        with patch("hw_identity_sandbox.ui.flow.messagebox.askyesno", return_value=True):
+            profile_rows[0]["buttons"]["restore"].invoke()
+        self._pump()
+        self._wait_flow()
+        self.assertEqual(app.current_page, "result")
+        self.assertEqual(app._flow_result["status"], "Completed")
+        self.assertEqual(len(self.service.saved_profiles), 1)
+        joined_result = gather_texts(app.pages["result"])
+        self.assertIn("Profile backup restored", joined_result)
+        app._result_return_btn.invoke()
+        self._pump()
+        remaining = [row for row in app._backup_rows if row["kind"] == "profile"]
+        self.assertEqual(len(remaining), 1)
+        with patch("hw_identity_sandbox.ui.flow.messagebox.askyesno", return_value=True):
+            app._backup_rows[0]["buttons"]["delete"].invoke()
+        self._pump()
+        self.assertEqual(self.service.list_profile_backups(), [])
+
+    # ------------------------------------------------------------------ safety and shell
     def test_conflicting_operation_is_refused(self):
         app = self.app
         self._wait_game_status()
@@ -386,13 +571,31 @@ class UiFlowTests(unittest.TestCase):
         app._flow_busy = True
         try:
             app._run_cleaner_flow("rust")
-            app._on_launch_profile()
+            app._open_identity_screen()
+            app._start_temporary_profile()
             self.assertEqual(app.current_page, "game")
             self.assertFalse(app._flow_done_callback)
         finally:
             app._flow_busy = False
         for path in self.temp_files:
             self.assertTrue(path.exists())
+
+    def test_settings_navigation_and_management_pages(self):
+        app = self.app
+        self._wait_game_status()
+        self.assertEqual(set(app.pages) >= {"home", "game", "identity", "profiles", "backups", "settings"}, True)
+        self.assertEqual(set(app._mgmt_nav), {"home", "profiles", "backups", "settings"})
+        self.assertEqual(app.footer_status_var.get(), "System ready")
+        self.assertTrue(app._titlebar.winfo_exists())
+        app._show_page("settings")
+        self._pump()
+        self.assertTrue(app.env_start_btn.winfo_exists())
+        joined = gather_texts(app.pages["settings"])
+        self.assertIn("App session", joined)
+        self.assertIn("Folders and backups", joined)
+        self.assertIn("Advanced tools", joined)
+        self.assertIn("Hyper-V export is unverified", joined)
+        self.assertIn("App session active" if self.service.environment_active else "App session ended", app.footer_status_var.get())
 
     def test_advanced_save_and_load_also_require_persistent_warning(self):
         app = self.app

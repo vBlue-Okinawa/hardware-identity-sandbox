@@ -1,4 +1,4 @@
-# Lifecycle verification — version 1.6.1
+# Lifecycle verification — version 1.7.0
 
 Date: 2026-12-30. Host: Windows 11 Home (build 26300), AMD64, Python 3.12.10.
 All checks used isolated fixture folders under the system temporary folder. No real game installation, personal file, registry identity value, hardware setting or VM was touched.
@@ -20,7 +20,9 @@ $env:PYTHONPATH = "src"
 .\.venv\Scripts\python.exe scripts\verify_lifecycles.py
 ```
 
-## Measured results (version 1.6.1)
+## Measured results (version 1.7.0)
+
+The script was re-run for 1.7.0 and exited 0 with the same checks and results. The 1.7.0 UI redesign does not change the Cleaner or profile storage backends.
 
 The script exited 0 and reported these checks:
 

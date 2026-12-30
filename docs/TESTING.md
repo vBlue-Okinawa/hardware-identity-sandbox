@@ -1,6 +1,22 @@
 # Testing
 
-Version 1.5.0, 2026-12-30. All automated tests use mock hardware data, mock host facts, temporary game-folder fixtures, isolated `--mock-cleaner` folders or parser-only PowerShell checks. They do not change hardware identifiers, firmware, TPM state, Windows features or real game installations.
+Version 1.7.0, 2026-12-30. All automated tests use mock hardware data, mock host facts, temporary game-folder fixtures, isolated `--mock-cleaner` folders or parser-only PowerShell checks. They do not change hardware identifiers, firmware, TPM state, Windows features or real game installations.
+
+## Version 1.7.0 results
+
+- Full suite: **283 tests**, OK (`Ran 283 tests in 48.904s` during the final build on 2026-12-30); `ruff check src tests scripts --select F,E9` passes.
+- `tests/test_ui_flow.py` rewritten to 14 tests: game cards, artwork and real detected statuses; independent Cleaner and Identity Sandbox cards; Cleaner success with measured progress, verified backup and restore; Cleaner cancellation; temporary profile lifecycle and End session; persistent warning gating and persistence; progress stages and percentage from measured values only; conflicting operation refusal; Settings/management navigation; Profiles removal with safety backup; and Backups verify, restore and delete for both Cleaner and profile safety backups (including consumed-backup semantics).
+- Legacy 14 UI smoke tests, including the 150% layout test, still pass. Other test modules are unchanged and pass.
+- `PYTHONPATH=src .venv/Scripts/python.exe scripts/verify_lifecycles.py` exited 0:
+  - cleaner_clean_and_backup: 14 fixture files removed in a child process; 14 backup files matched original SHA-256; protected files intact.
+  - cleaner_restore: a second child process restored all 14 files byte-identically; backup removed after success.
+  - cleaner_tamper_refused: one backup byte changed; restore refused the damaged file; restored intact files were byte-identical; damaged backup kept; `verify_backups()` reported the failure.
+  - profile_storage_lifecycle (SIMULATED only): across two processes, temporary simulated profile storage was discarded and persistent simulated profile storage stayed unchanged and reloaded.
+- Visual QA: all redesigned screens were launched in the actual Tk app with mock providers and fixture data and captured at 100% scaling with a development PrintWindow driver: home, game functions, identity profiles, persistent warning (unchecked and checked), progress (indeterminate during scanning), Cleaner completion, persistent simulation result, profiles, backups and verified backups, settings. Screenshots were compared with the supplied reference and iterated (card alignment, artwork banners, scrollbar hiding, progress centering, footer, sidebar active state, warning layout, result rows). `docs/screenshots/` contains the final set; stale legacy screenshots were removed.
+- Audit follow-up verified: `--help` exits 0 (development and packaged exe); cancelled Cleaner-restore subtitle and restore result rows match real consumed/remaining backup semantics; failed progress stage stays visible for 0.9 s before the result screen; Cleaner completion refreshes diagnostics only on the visible Diagnostics page; dead legacy sidebar/helpers removed; UI game detection calls public `CleanerService.detect_installations()`.
+- Packaged 1.7.0 executable copied outside the project folder: `--version` = `Hardware Identity Sandbox 1.7.0`; `--help` exited 0; headless `--mock-inventory --diagnostics --report-out` exited 0 (frozen build mode, passphrase encryption self-test OK); GUI launched with `--mock-inventory --mock-cleaner --data-dir <temp>` and its actual 1160x740 home window was captured from outside the process, showing bundled ROB RUN/Rust artwork, custom chrome and the `v1.7.0` footer. Minimize/deiconify round-trip was checked programmatically in the real Tk app: state went normal -> iconic -> normal and the frameless style, geometry and taskbar style were restored.
+- Not verified: packaged-exe interaction beyond the home window; clicking the Windows taskbar button by hand; real-host Cleaner confirmation and cleaning; real Hyper-V/vTPM execution; guest-side observation of identity profiles (simulation only); non-100% DPI by eye (covered programmatically for legacy pages).
+- GitHub publication was not possible: no remote and no `gh`/credentials.
 
 ## Version 1.6.0 results
 
