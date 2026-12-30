@@ -4,13 +4,15 @@ A lightweight Windows desktop app for safe game maintenance and simulated identi
 
 **Minimalistic in operation. Informative in presentation. Reliable underneath.**
 
-Version 1.8.0. Windows 10 or 11, 64-bit. No Python installation is needed for the packaged app.
+Version 1.8.1. Windows 10 or 11, 64-bit. No Python installation is needed for the packaged app.
 
 ![Game selection screen](docs/screenshots/home.png)
 
 Version 1.7.0 introduced a redesigned game-first interface: a compact dark window with a custom title bar, near-black backgrounds, charcoal rounded panels, muted purple accents, a footer status line with the app version, and dedicated management pages for Profiles, Backups and Settings.
 
 Version 1.8.0 is a visual refinement pass on that same design. It adds DPI-aware original artwork (higher-resolution cards, banners and compact logos), rounded selection and hover highlighting that follows the card corners, more consistent borders, alignment, spacing, typography and button sizing, and removes clipped or stale highlight artefacts. Layout, navigation, the black and purple colour scheme, window size, wording and all backend behaviour are unchanged.
+
+Version 1.8.1 is a standalone packaging release. The application is unchanged except for a bundled application icon (purple layers mark on a dark tile), shown by Windows and in the window/taskbar, and the version 1.8.1. It is built as a single windowed executable with version information; double-click it to launch. No console window opens and no installer or Python is needed.
 
 ## Overview
 
@@ -40,14 +42,14 @@ Do not treat the identity profiles as a working spoofing or anti-cheat tool. The
 
 - **Repository:** [vBlue-Okinawa/hardware-identity-sandbox](https://github.com/vBlue-Okinawa/hardware-identity-sandbox). It is **public**; anyone can view the source and download releases without a GitHub account.
 - **Latest release:** [releases/latest](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases/latest).
-- **Direct ZIP download (latest release):** [HWIdentitySandbox-1.8.0-win64.zip](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases/latest/download/HWIdentitySandbox-1.8.0-win64.zip).
+- **Direct ZIP download (latest release):** [HWIdentitySandbox-1.8.1-win64.zip](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases/latest/download/HWIdentitySandbox-1.8.1-win64.zip).
 - **Direct executable download:** [HWIdentitySandbox.exe](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases/latest/download/HWIdentitySandbox.exe).
 - **Checksums:** [SHA256SUMS.txt](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases/latest/download/SHA256SUMS.txt).
 - **All releases:** [releases](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases).
 
 ### Download and launch
 
-1. Download `HWIdentitySandbox-1.8.0-win64.zip` from the latest GitHub release (currently v1.8.0).
+1. Download `HWIdentitySandbox-1.8.1-win64.zip` from the latest GitHub release (currently v1.8.1).
 2. Extract the ZIP to any folder (for example `Desktop\HWIdentitySandbox`).
 3. Run `HWIdentitySandbox.exe`.
 
@@ -226,13 +228,17 @@ Test-only options: `--mock-inventory` uses fake hardware data. `--mock-cleaner` 
 
 ## Verification status
 
+Version 1.8.1: **290 automated tests pass** (`Ran 290 tests in 76.051s ... OK`), `ruff check src tests scripts --select F,E9` passes, and `scripts/verify_lifecycles.py` exits 0 with unchanged results. `scripts/build.ps1` built the standalone release executable. The new app-icon test verifies that `src/hw_identity_sandbox/resources/app.ico` is a valid multi-size ICO with 16, 32, 48, 64, 128 and 256 px frames.
+
+Release build verification: `dist\HWIdentitySandbox.exe` is 18,377,251 bytes (17.5 MB), version 1.8.1, SHA-256 `2d5d574ae34c9f2b3095865b0a7db392156d8b377eba93c5c756a4018ac1a4f1`. `dist\HWIdentitySandbox-1.8.1-win64.zip` is 18,095,006 bytes (17.3 MB), SHA-256 `ce92abfdaed13e5c86b49dfab9fbc6f3913f662dac40b02443ec55f6ed2f0fd5`. The exe is a 64-bit Windows GUI PE (machine `0x8664`, subsystem `2`, no console window), with FileVersion/ProductVersion 1.8.1 and icon resource. The PyInstaller archive contains all 30 artwork variants plus `app.ico`. The ZIP passed its integrity test; the extracted copy outside the project returned `Hardware Identity Sandbox 1.8.1` for `--version`, exited 0 for `--help` and exited 0 for headless `--mock-inventory --diagnostics --report-out`. The extracted GUI launched in mock mode as one visible 1160x740 window; the home screen showed bundled artwork and `v1.8.1`, clicking ROB RUN opened its game screen, Windows reported the executable icon, and `WM_GETICON` reported the running window icon handles as set. The icon adds about 26 KB to the one-file build.
+
 Version 1.8.0: **289 automated tests pass** (`Ran 289 tests in 78.589s ... OK`), `ruff check src tests scripts --select F,E9` passes, and `scripts/build.ps1` ran the suite and built the executable. `scripts/verify_lifecycles.py` exited 0 with unchanged results: a child process cleaned 14 fixture files, all 14 backup files matched the original SHA-256 hashes, a second child process restored all 14 files byte-identically, a damaged backup file was refused with intact files restored byte-identically and the backup kept, and the profile storage check confirmed temporary simulated profile expiry and persistent simulated profile reload across two processes.
 
 Visual QA for 1.8.0 used the actual Tk app in mock mode with fixture data (development PrintWindow driver; not the packaged executable): all primary and management screens were captured and inspected at 100% scaling (home, ROB RUN and Rust game functions, identity profile choice, persistent warning unchecked and checked, progress, Cleaner result, simulated identity result, profiles, backups after verification, settings). Home and both game-function screens were also inspected at 125% (1450x925) and 150% (1740x1020), and at the minimum window size (1040x680). See `docs/screenshots/`, `docs/screenshots/before/` and `docs/screenshots/qa/`.
 
 The packaged 1.8.0 executable and ZIP were copied outside the project folder and verified. The ZIP test passed and contains `HWIdentitySandbox.exe` plus `README.txt`. PyInstaller archive listing shows all 30 artwork entries (15 ROB RUN, 15 Rust). `--version` returned `Hardware Identity Sandbox 1.8.0`; `--help` exited 0; headless `--mock-inventory --diagnostics --report-out` exited 0. The GUI launched in mock mode from the extracted ZIP, and its 1160x740 home window was captured from outside the process with both bundled card artworks and the `v1.8.0` footer. Clicking the ROB RUN card in the packaged window loaded the bundled ROB RUN banner and game screen; clicking Identity Sandbox loaded the compact ROB RUN logo in the title. The Rust banner and compact logos are covered by unit tests and source-app captures; they were not clicked through in the packaged window. Build: `dist\HWIdentitySandbox.exe` 18,351,376 bytes (17.5 MB), SHA-256 `3fcf8f5ac6cd8e3c2ec5d994050a7b138f4c899014e0c3d57f51bf2a48dd0e6b`. Archive: `dist\HWIdentitySandbox-1.8.0-win64.zip` 18,058,556 bytes (17.2 MB), SHA-256 `ca0753866295e6414b86c96af37dde642ecc654d8e1afeed967e3faf87da9692`. `dist\SHA256SUMS.txt` lists both hashes.
 
-Publication: version 1.8.0 is published on GitHub as commit `b624a3f`, annotated tag `v1.8.0`, and release `v1.8.0` in the public repository [vBlue-Okinawa/hardware-identity-sandbox](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases/tag/v1.8.0). The release assets `HWIdentitySandbox.exe`, `HWIdentitySandbox-1.8.0-win64.zip` and `SHA256SUMS.txt` were downloaded without a GitHub login after the repository was made public, their checksums passed `sha256sum -c`, and all three files matched the local `dist/` copies byte-for-byte. The `releases/latest` endpoint resolves to `v1.8.0`, which is neither draft nor prerelease.
+Publication: version 1.8.1 is the latest release in the public repository [vBlue-Okinawa/hardware-identity-sandbox](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases/tag/v1.8.1) (tag `v1.8.1`). Version 1.8.0 remains available at [v1.8.0](https://github.com/vBlue-Okinawa/hardware-identity-sandbox/releases/tag/v1.8.0) with its original commit `b624a3f`, tag and assets unchanged. Release assets for the latest release are downloaded without a GitHub login, verified with `sha256sum -c`, and compared byte-for-byte with the local `dist/` files; the `releases/latest` endpoint points to the newest verified release, which is neither draft nor prerelease. See the 1.8.1 build results above and the changelog for hashes.
 
 Limits: official Kefir and Facepunch artwork is not redistributed; original artwork is used and disclosed above. Tk canvas shapes are not anti-aliased, so rounded borders show slight pixel stepping at close inspection; geometry and highlights align to the rounded containers. 175% and 200% variants exist and pass static checks, but were not inspected visually. Real Hyper-V/vTPM execution, a real isolated identity environment, real non-fixture cleaning, manual taskbar minimize/restore by hand and packaged-exe interaction beyond home, ROB RUN game and identity screens are not verified here. See [docs/LIFECYCLE_VERIFICATION.md](docs/LIFECYCLE_VERIFICATION.md), [docs/TESTING.md](docs/TESTING.md) and [docs/QA_REPORT.md](docs/QA_REPORT.md).
 

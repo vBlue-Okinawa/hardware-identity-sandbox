@@ -10,7 +10,10 @@ a = Analysis(
     ['packaging/launcher.py'],
     pathex=['src'],
     binaries=[],
-    datas=[('src/hw_identity_sandbox/ui/assets', 'hw_identity_sandbox/ui/assets')],
+    datas=[
+        ('src/hw_identity_sandbox/ui/assets', 'hw_identity_sandbox/ui/assets'),
+        ('src/hw_identity_sandbox/resources/app.ico', 'hw_identity_sandbox/resources'),
+    ],
     # backup_crypto imports these lazily for passphrase backups, so name them
     # explicitly to make sure PyInstaller bundles the AES-GCM/scrypt backend.
     hiddenimports=[
@@ -44,6 +47,7 @@ exe = EXE(
     a.datas,
     [],
     name='HWIdentitySandbox',
+    icon='src/hw_identity_sandbox/resources/app.ico',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import os
 import queue
+import sys
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -59,6 +60,17 @@ def _format_local(iso_timestamp: str) -> str:
         return parse_utc(iso_timestamp).astimezone().strftime("%d %b %Y, %H:%M")
     except (TypeError, ValueError):
         return iso_timestamp or "unknown"
+
+
+def _resource_path(*parts: str) -> Path:
+    """Resolve a bundled resource in a one-file build or a source checkout."""
+    bundled = Path(getattr(sys, "_MEIPASS", "")) / "hw_identity_sandbox" / "resources"
+    local = Path(__file__).resolve().parents[1] / "resources"
+    for root in (bundled, local):
+        candidate = root.joinpath(*parts)
+        if candidate.is_file():
+            return candidate
+    return local.joinpath(*parts)
 
 
 _BUTTON_STYLES = {
@@ -131,6 +143,13 @@ class SandboxApp(FlowMixin, tk.Tk):
 
         self.title(f"{APP_NAME}{' - Mock data' if mock_mode else ''}")
         self.configure(bg=T.BG)
+        try:
+            icon = _resource_path("app.ico")
+            if icon.is_file():
+                self.iconbitmap(str(icon))
+                self.iconbitmap(default=str(icon))
+        except tk.TclError:
+            pass
         self._restoring_frameless = False
         self._footer_toast: tuple[str, str] | None = None
         try:

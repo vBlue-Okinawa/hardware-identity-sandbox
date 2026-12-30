@@ -60,6 +60,24 @@ class ArtworkAssetTests(unittest.TestCase):
             expected = sorted(f"{kind}@{tag}.png" for kind in LOGICAL for _scale, tag in SCALES)
             self.assertEqual(files, expected)
 
+    def test_application_icon_is_a_multi_size_ico(self):
+        path = ASSETS.parents[1] / "resources" / "app.ico"
+        data = path.read_bytes()
+        self.assertEqual(data[:4], b"\x00\x00\x01\x00", "not a Windows ICO header")
+        count = struct.unpack("<H", data[4:6])[0]
+        self.assertGreaterEqual(count, 5)
+        sizes = set()
+        for index in range(count):
+            entry = data[6 + index * 16 : 6 + (index + 1) * 16]
+            width = entry[0] or 256
+            height = entry[1] or 256
+            length, offset = struct.unpack("<II", entry[8:16])
+            self.assertEqual(width, height)
+            self.assertGreater(length, 0)
+            self.assertLessEqual(offset + length, len(data))
+            sizes.add(width)
+        self.assertTrue({16, 32, 48, 64, 128, 256}.issubset(sizes), sizes)
+
 
 if __name__ == "__main__":
     unittest.main()
