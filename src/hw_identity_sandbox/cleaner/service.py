@@ -1550,6 +1550,51 @@ class CleanerService:
                 kept_bytes += size
             return removed
 
+    def _restore_preflight_error(
+        self, txn: Path, items: list[dict], passphrase: str | None
+    ) -> str | None:
+        """Check the key for the first encrypted backup file before any restore step.
+
+        A wrong passphrase or a foreign DPAPI backup then fails once with a clear
+        message. The manifest is not touched and no restore checkpoint is written.
+        """
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            relative = item.get("backup")
+            if not isinstance(relative, str) or not relative:
+                continue
+            backup = _safe_join(txn, relative)
+            if backup is None or not backup.is_file():
+                continue
+            try:
+                with open(backup, "rb") as handle:
+                    head = handle.read(max(len(ENCRYPTED_MAGIC), len(PASSPHRASE_MAGIC)))
+                    passphrase_encrypted = is_passphrase_encrypted(head)
+                    dpapi_encrypted = is_encrypted(head)
+                    if not (passphrase_encrypted or dpapi_encrypted):
+                        continue
+                    raw = head + handle.read()
+                if passphrase_encrypted:
+                    if not passphrase:
+                        return "This backup needs its passphrase."
+                    try:
+                        unprotect_bytes_with_passphrase(raw, passphrase)
+                    except BackupCryptoError:
+                        return "The backup passphrase is incorrect, or the backup is damaged."
+                else:
+                    try:
+                        unprotect_bytes(raw)
+                    except BackupCryptoError:
+                        return (
+                            "This backup cannot be decrypted for the current Windows user on this computer, "
+                            "or the backup is damaged."
+                        )
+                return None
+            except OSError as exc:
+                return f"The backup file could not be read: {exc}"
+        return None
+
     def restore_backup(
         self,
         backup_id: str | None = None,
@@ -1590,6 +1635,25 @@ class CleanerService:
                 backup = _safe_join(txn, item["backup"])
                 if backup is None or not backup.is_file():
                     missing_backups.add(index)
+            preflight_error = self._restore_preflight_error(txn, items, passphrase)
+            if preflight_error is not None:
+                message = (
+                    f"No files were restored. {preflight_error} "
+                    "The backup was kept and was not changed."
+                )
+                result = RestoreResult(
+                    backup_id=selected.backup_id,
+                    restored_files=0,
+                    restored_bytes=0,
+                    remaining_files=len(items),
+                    conflicts=(),
+                    errors=(preflight_error,),
+                    message=message,
+                    cancelled=False,
+                )
+                self._last_restore = result
+                self._log("warning", "Cleaner restore %s: %s", selected.backup_id, message)
+                return result
             # Crash checkpoint: if the process stops during the restore, the
             # next start reconciles which files were restored and which remain.
             manifest["state"] = "restoring"

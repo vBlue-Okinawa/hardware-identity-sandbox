@@ -44,6 +44,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Development and testing only: use deterministic mock physical and host data.",
     )
     parser.add_argument(
+        "--mock-cleaner",
+        action="store_true",
+        help=(
+            "Development and testing only: run the Cleaner against synthetic fixture folders "
+            "inside the data folder instead of the real computer. --data-dir must be inside "
+            "a unique folder below the system temporary folder, for example %TEMP%\\hwis-mock\\data."
+        ),
+    )
+    parser.add_argument(
         "--diagnostics",
         action="store_true",
         help="Run read-only checks, print a diagnostic report and exit without opening the GUI.",
@@ -75,10 +84,13 @@ def run_diagnostics(args: argparse.Namespace, data_dir: Path) -> int:
         capability_provider=MockCapabilityProvider() if args.mock_inventory else None,
     )
     try:
-        from .cleaner import CleanerService
+        from .cleaner import CleanerService, create_mock_cleaner
 
         service.start()
-        service.cleaner = CleanerService(data_dir, sandbox_service=service, logger=service.logger)
+        if args.mock_cleaner:
+            service.cleaner = create_mock_cleaner(data_dir, sandbox_service=service, logger=service.logger)
+        else:
+            service.cleaner = CleanerService(data_dir, sandbox_service=service, logger=service.logger)
         service.refresh_inventory()
         service.refresh_capabilities()
         if args.report_out:
@@ -99,6 +111,21 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     data_dir = Path(args.data_dir).expanduser() if args.data_dir else default_data_dir()
 
+    if args.mock_cleaner:
+        from .cleaner.fixture import mock_cleaner_data_dir_problem
+
+        problem = mock_cleaner_data_dir_problem(data_dir)
+        if problem is not None:
+            _write_console(problem, error=True)
+            if not (args.diagnostics or args.report_out):
+                try:
+                    from tkinter import messagebox
+
+                    messagebox.showerror(APP_NAME, problem)
+                except Exception:
+                    pass
+            return 2
+
     if args.diagnostics or args.report_out:
         try:
             return run_diagnostics(args, data_dir)
@@ -111,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # pragma: no cover - depends on Python build
         _write_console(f"Could not load the graphical interface: {exc}", error=True)
         return 2
-    return run_gui(data_dir=data_dir, mock_inventory=args.mock_inventory)
+    return run_gui(data_dir=data_dir, mock_inventory=args.mock_inventory, mock_cleaner=args.mock_cleaner)
 
 
 __all__ = ["build_parser", "default_data_dir", "main", "run_diagnostics"]

@@ -199,6 +199,15 @@ class PassphraseBackupTests(_FixtureCase):
         self.assertFalse(source.exists())
         self.assertTrue(backup_file.exists())
         self.assertEqual(cleaner.list_backups()[0].file_count, 1)
+        self.assertEqual(len(wrong_phrase.errors), 1)
+        self.assertIn("passphrase is incorrect", wrong_phrase.errors[0])
+        self.assertIn("was not changed", wrong_phrase.message)
+        # The failed attempt leaves the manifest untouched and ready for a retry.
+        retry_manifest = json.loads((record_path := cleaner.list_backups()[0].path / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(retry_manifest["state"], "completed")
+        self.assertNotIn("restore_started_at", retry_manifest)
+        self.assertNotIn("recovery_errors", retry_manifest)
+        self.assertTrue(record_path.exists())
 
         restored = cleaner.restore_backup(result.backup_id, passphrase=self.PASSPHRASE)
         self.assertTrue(restored.ok, msg=restored.message)

@@ -1019,5 +1019,71 @@ class ServiceRegressionTests(CleanerTestBase):
         self.assertEqual(service.temporary_count, 1)
 
 
+class MockCleanerFixtureTests(unittest.TestCase):
+    """The --mock-cleaner fixture stays inside the data folder."""
+
+    def setUp(self):
+        self._temp = tempfile.TemporaryDirectory(prefix="hwis-mock-cleaner-")
+        self.addCleanup(self._temp.cleanup)
+        self.data_dir = Path(self._temp.name) / "data"
+
+    def test_cli_flag_defaults_off_and_parses(self):
+        from hw_identity_sandbox.cli import build_parser
+
+        parser = build_parser()
+        self.assertFalse(parser.parse_args([]).mock_cleaner)
+        self.assertTrue(parser.parse_args(["--mock-cleaner"]).mock_cleaner)
+
+    def test_fixture_scan_clean_verify_and_restore(self):
+        from hw_identity_sandbox.cleaner import (
+            create_mock_cleaner,
+            mock_cleaner_data_dir_problem,
+            mock_cleaner_paths,
+        )
+
+        self.assertIsNone(mock_cleaner_data_dir_problem(self.data_dir))
+        self.assertIsNotNone(mock_cleaner_data_dir_problem(Path(tempfile.gettempdir())))
+        self.assertIsNotNone(mock_cleaner_data_dir_problem(Path.home() / "hw-identity-sandbox"))
+
+        cleaner = create_mock_cleaner(self.data_dir)
+        self.assertTrue(cleaner.isolated)
+        self.assertEqual(Path(cleaner.isolation_root).resolve(), self.data_dir.parent.resolve())
+        plan = cleaner.scan()
+        self.assertEqual({c.group for c in plan.candidates}, {GROUP_RUST, GROUP_ROBRUN})
+        boundary = (self.data_dir / "fixture-env").resolve()
+        file_total = 0
+        for candidate in plan.candidates:
+            for relative in candidate.files:
+                path = candidate.root.joinpath(*PurePosixPath(relative).parts).resolve()
+                self.assertTrue(str(path).lower().startswith(str(boundary).lower()), path)
+                file_total += 1
+        self.assertEqual(file_total, 14)
+
+        root, env = mock_cleaner_paths(self.data_dir)
+        for key in ("LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "PROGRAMFILES", "PROGRAMFILES(X86)", "USERPROFILE"):
+            self.assertTrue(str(Path(env[key]).resolve()).lower().startswith(str(root.resolve()).lower()), key)
+
+        result = cleaner.clean(plan, {GROUP_RUST, GROUP_ROBRUN}, passphrase="fixture-pass-123")
+        self.assertEqual(result.file_count, 14)
+        self.assertEqual(result.errors, ())
+        self.assertTrue(result.backup_id)
+        records = cleaner.list_backups()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].encryption, "passphrase")
+        report = cleaner.verify_backups()
+        self.assertEqual((report.verified, report.locked, report.failed), (0, 1, 0))
+        restore = cleaner.restore_backup(result.backup_id, passphrase="fixture-pass-123")
+        self.assertEqual(restore.restored_files, 14)
+        self.assertEqual(tuple(restore.errors), ())
+        self.assertEqual(restore.remaining_files, 0)
+        self.assertFalse(restore.cancelled)
+
+        # Seeding runs once and does not overwrite an existing fixture.
+        marker = root / ".seeded"
+        marker.write_text("custom", encoding="utf-8")
+        create_mock_cleaner(self.data_dir)
+        self.assertEqual(marker.read_text(encoding="utf-8"), "custom")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,51 @@
 
 All notable changes to Hardware Identity Sandbox. Version numbers match the application, the executable resource and the documentation.
 
+## 1.5.0 - 2026-12-30
+
+### Backup encryption and portable recovery
+
+- Optional passphrase encryption for new cleaner backups. The Cleaner page has a masked **New backup passphrase (optional)** field that is never saved. Payloads use `HWIS-ENC2` + an ASCII JSON header + scrypt (N=32768, r=8, p=1, 16-byte salt) + a 12-byte nonce + AES-256-GCM ciphertext from `cryptography==51.0.1`; the header is authenticated as associated data. New passphrases need at least 8 characters. A missing or wrong passphrase and damaged files fail closed with a clear message; the backup is kept and unchanged. DPAPI (`HWIS-ENC1`) is unchanged. Saved-profile backups remain DPAPI-only.
+- Restore and verify check the passphrase before any restore step. A wrong passphrase returns one clear `Restore problem` message instead of one error per file, writes no restore checkpoint and leaves the manifest `completed` and ready for a retry. The Cleaner backups dialog keeps that failure visible in its status line.
+- Cleaner backups show `Passphrase`, `DPAPI` or `Off` in the Encrypted column and explain the encryption in the detail area. `verify_backups()` reports passphrase backups without a passphrase as `locked` (not failed). Restore and Verify all prompt for the passphrase with a masked dialog.
+
+### Safe cancellation and transaction checkpoints
+
+- **Cancel** is available for scan, cleanup, restore and verification (not delete, which stays atomic). Cleanup checks for cancellation between files and rolls back already moved files. Restore writes a `state: restoring` checkpoint before the first file, stops between files, removes restored files from the backup and reports how many remain. Verification cancels read-only.
+- Startup and scan recovery now handle interrupted restores: a `restoring` manifest with a backup keeps the remaining files, a finished restore with no backup and existing destinations becomes `restored`, and a missing backup with a missing destination becomes `needs_attention`. Leftover `*.restore-part` files are removed.
+- Restore preflight failure leaves the backup untouched: no data loss on encryption or credential errors.
+
+### Compatibility, detection and mock environments
+
+- The cleaner detector handles non-string or malformed registry values safely and no longer fails a scan on unusual uninstall entries. `tests/test_install_compatibility.py` adds 20 isolated fixture tests for custom directories, alternative drive-like layouts, missing files, unusual directory structures, permission-restricted folders and corrupt configuration.
+- Added `--mock-cleaner` (development and testing only): runs the Cleaner against synthetic Rust and Robrun fixture folders inside a data folder below a unique system-temp folder. Real host mode refuses this flag outside the temp boundary. This enables safe end-to-end clean, passphrase backup, verify and restore checks in the packaged executable. New `cleaner/fixture.py`; no real game data is used.
+- vTPM readiness reporting is consistent: the compatibility check warns with the readiness reason instead of passing when the host is not ready, and the unknown-edition reason names the edition. `tests/test_hyperv_mock.py` adds 36 simulated tests for provisioning logic, preflight, error handling and compatibility reporting. Real Hyper-V execution is still not verified.
+
+### UI
+
+- The passphrase field sits in the Cleaner options header row, so all option descriptions and the progress row fit at the standard window size. Preview and detail areas were made slightly shorter. The 150% layout test now asserts that option rows, the passphrase field, the Cancel button and the result card stay inside their cards and the window.
+- Cleaner backups dialog: wider Game / option column; restore problems stay in the status line after the automatic scan refresh.
+- Visually reviewed in the packaged 1.5.0 executable at 100% scaling: Workspace, Saved profiles, Saved-profile backups dialog (integrity check), Cleaner page, Cleaner backups dialog with passphrase backup, passphrase prompt for verify, restore confirmation, wrong-passphrase problem message, Folders dialog, forced-shutdown session recovery note, read-only auto scan. Window resized to 1060x720, maximized to 1920x1032 and restored. The app closed cleanly. Other DPI values were checked only by the programmatic layout tests.
+
+### Tests, build and documentation
+
+- Test suite grew from 182 to **263 tests**: `tests/test_passphrase_recovery.py` (22), `tests/test_install_compatibility.py` (20), `tests/test_hyperv_mock.py` (36), `tests/test_cleaner.py` mock fixture tests (2), and one new UI passphrase test. Final build: `scripts\build.ps1` ran all 263 tests in 39.181 s and built `dist\HWIdentitySandbox.exe` (14,992,033 bytes, 14.3 MB, version 1.5.0, unsigned).
+- `--version` returns `Hardware Identity Sandbox 1.5.0`. Headless `--mock-inventory --diagnostics --report-out` exits 0 and includes `Passphrase backup encryption: available (self-test ok)`, `Backup encryption: off; passphrase encryption: available; checksum: SHA-256` and the vTPM readiness detail. `ruff --select F,E9` passes.
+- New `docs/SIGNING.md` records signing options (SignPath Foundation, Certum OSS, Azure Trusted Signing, Store/MSIX) and states that the build is still unsigned.
+
+### Performance (same 4,001-file fixture and script as 1.4.0)
+
+- Scan: 933.9 ms (1.4.0: 693.8 ms). Cleanup + backup: 3,581.7 ms (2,546.5 ms). Restore: 5,489.4 ms (3,656.1 ms). These runs are slower than 1.4.0 on the same machine; no algorithm change explains the cleaner difference beyond machine load, so it is recorded as measured, not as an improvement.
+- Packaged GUI ready 1,023.5 ms (1.4.0: 717.1 ms), GUI peak 82.6 MB (47.5 MB), headless diagnostics 1,411.2 ms / 71.6 MB (897.0 ms / 36.7 MB), executable 14.3 MB (10.6 MB). The larger archive and the `cryptography` import for the diagnostics passphrase self-test add startup time and memory. These were not optimized further in 1.5.0.
+
+### Known limits in 1.5.0
+
+- Passphrase encryption uses scrypt and AES-GCM but does not add a password-strength meter; anyone with the passphrase can decrypt the backup. Saved-profile backups do not support passphrases. The executable is unsigned.
+- Cancellation applies between files. A single file move or hash cannot be interrupted mid-step; encryption of a single very large file is not cancellable.
+- Performance is slower than 1.4.0 as measured above. The executable grew from 10.6 MB to 14.3 MB because of `cryptography`.
+- Real Hyper-V/vTPM execution, real non-100% DPI by eye, and real game-layout variants beyond isolated fixtures remain unverified. Hyper-V and install tests are mocked or fixture-based.
+- The 1.3.0 incident disclosure is unchanged and preserved below and in the QA report.
+
 ## 1.4.0 - 2026-12-30
 
 ### Safety and test isolation

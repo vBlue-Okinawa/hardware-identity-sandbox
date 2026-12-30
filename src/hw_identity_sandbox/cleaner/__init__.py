@@ -17,6 +17,7 @@ from .models import (
     ScanResult,
     format_bytes,
 )
+from .fixture import FIXTURE_DIR_NAME, create_mock_cleaner, mock_cleaner_data_dir_problem, mock_cleaner_paths
 from .service import CleanerService
 
 __all__ = [
@@ -33,7 +34,11 @@ __all__ = [
     "CleanupCandidate",
     "CleanupResult",
     "DetectedInstallation",
+    "FIXTURE_DIR_NAME",
     "RestoreResult",
     "ScanResult",
+    "create_mock_cleaner",
     "format_bytes",
+    "mock_cleaner_data_dir_problem",
+    "mock_cleaner_paths",
 ]

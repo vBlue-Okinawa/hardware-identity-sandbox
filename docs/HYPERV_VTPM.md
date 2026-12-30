@@ -1,6 +1,6 @@
 # Virtual TPM and Hyper-V export
 
-Version 1.4.0, 2026-12-30. This document covers the vTPM plan, the exported script, its host requirements, and the verification gap on the development machine. Version 1.4.0 did not change provisioning or vTPM logic.
+Version 1.5.0, 2026-12-30. This document covers the vTPM plan, the exported script, its host requirements, and the verification gap on the development machine. Version 1.5.0 did not change provisioning or vTPM script logic. It adds 36 simulated tests (`tests/test_hyperv_mock.py`) for provisioning logic, preflight cmdlet checks, error handling and compatibility reporting, and makes the compatibility check warn with the single `vtpm_readiness_reason` whenever the host is not vTPM-ready. Those tests are simulated; real Hyper-V/vTPM execution remains unverified on the Windows 11 Home development host.
 
 ## What "virtual TPM support" means here
 

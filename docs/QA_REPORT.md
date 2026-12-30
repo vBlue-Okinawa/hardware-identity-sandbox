@@ -1,6 +1,6 @@
 # Development, Testing and Quality Report
 
-Version 1.4.0 (follow-up to the 1.3.0 and 1.2.0 reports below), 2026-12-30. Development host: Windows 11 Home (build 26300), AMD64, Python 3.12.10. All automated tests used temporary directories and fixtures; no real game installation or personal file was cleaned in 1.4.0 development. Sections 1-9 record the history of versions up to 1.2.0; section 10 records version 1.3.0, including its real-file deletion incident; section 11 records version 1.4.0.
+Version 1.5.0 (follow-up to the 1.4.0, 1.3.0 and 1.2.0 reports below), 2026-12-30. Development host: Windows 11 Home (build 26300), AMD64, Python 3.12.10. All automated tests used temporary directories and fixtures; no real game installation or personal file was cleaned in 1.4.0 development. Sections 1-9 record the history of versions up to 1.2.0; section 10 records version 1.3.0, including its real-file deletion incident; section 11 records version 1.4.0; section 12 records version 1.5.0.
 
 > **Audit incident disclosure (1.3.0, still relevant):** during the independent 1.3.0 audit, an ad-hoc script used a temporary cleaner environment without a fake registry reader. It found the real Rust install and moved 102 real allow-listed log/media files into a temporary backup folder that was deleted on exit. Those files are not recoverable. Section 10 has the full disclosure. Version 1.4.0 adds fail-closed boundaries and regression tests; see section 11.
 
@@ -269,3 +269,60 @@ The first independent audit ran `ruff --select F,E9` (pass) and the 176-test sui
 5. **Unencrypted clean stored a stale size for a file that grew after scan:** the unencrypted clean branch kept the scan-time size, so a log that grew before cleanup was backed up with a wrong manifest size and then failed its own size check on verify/restore. Clean now records the file size from the move-time stat before hashing/moving. Test scans, grows the file, cleans, verifies and restores the exact grown bytes; in-progress rollback also reports an item when both original and backup are missing instead of silently skipping it.
 
 Additional fixes: manifest `transaction_id` must equal its transaction folder name; Cleaner retention size uses stored backup bytes (encryption overhead included) with fallback to content bytes for legacy manifests; the Integrity column now says `SHA-256 recorded` (or `Legacy (size)`) and the detail text says to run Verify all, instead of implying a verified result before verification. Audit-noted refactoring ideas (splitting the large UI/cleaner modules, deduplicating settings builders and backup-read helpers) were not done in this release; they are quality suggestions, not correctness defects. Documentation field names were corrected (`removed_bytes`, `size`, `backup_size`, `stored_bytes`).
+
+## 12. Version 1.5.0 (2026-12-30)
+
+Version 1.5.0 adds portable passphrase backups, safe cancellation with restore checkpoints, isolated install-layout tests, simulated Hyper-V/vTPM tests and a safe packaged-exe mock Cleaner mode. The 1.3.0 incident disclosure is unchanged (sections 10-11 and the header).
+
+### Implemented changes
+
+- **Passphrase backup encryption (`backup_crypto.py`):** Cleaner backups can use an optional passphrase (masked field on the Cleaner page, never saved). Payload `HWIS-ENC2` = magic + ASCII JSON header + nonce + AES-256-GCM ciphertext from `cryptography==51.0.1`; scrypt N=32768, r=8, p=1, 16-byte salt; header authenticated as AAD. New passphrases need 8-1024 characters. Wrong, empty or damaged passphrases fail closed and keep the backup. DPAPI (`HWIS-ENC1`) is unchanged; saved-profile backups remain DPAPI-only. Diagnostics `backup_encryption_self_test()` runs an in-memory round trip with wrong and empty passphrase checks.
+- **Restore preflight:** `restore_backup` checks the key on the first encrypted backup file before writing the `restoring` checkpoint or changing the manifest. A wrong passphrase returns one `RestoreResult` error (`The backup passphrase is incorrect, or the backup is damaged.`), leaves the backup `completed` and ready for retry. The Cleaner backups dialog shows `Restore problem: ...` in a sticky status line.
+- **Cancellation and checkpoints:** Cancel works for scan, cleanup, restore and verification; delete stays atomic. Clean cancels between files and rolls back already moved files. Restore writes `state: restoring`, cancels between files, removes restored files from the backup and reports remaining files. Verify cancels read-only. Startup/scan recovery reconciles `restoring` manifests (remaining, restored, or `needs_attention`) and removes `*.restore-part` leftovers.
+- **Install compatibility fixtures (`tests/test_install_compatibility.py`, 20 tests):** custom directories, alternative drive-like layouts, missing files, unusual directory structures, permission restrictions and corrupt settings files, all inside isolated temp boundaries with fake registries. Detector fix: non-string registry values and malformed uninstall entries no longer fail a scan.
+- **Simulated Hyper-V/vTPM (`tests/test_hyperv_mock.py`, 36 tests):** provisioning logic, preflight cmdlet checks, error paths, script content and compatibility reporting. Real Hyper-V execution is still not verified. Compatibility readiness fix: the Hyper-V/vTPM check warns with the single readiness reason when the host is not ready; unknown edition reasons name the edition.
+- **`--mock-cleaner` fixture (`cleaner/fixture.py`):** synthetic Rust/Robrun files under `<data_dir>/fixture-env`; boundary = parent of `--data-dir`; CLI refuses any data folder not below a unique system-temp folder. Used for packaged-exe UI checks so the real host is never cleaned.
+- **UI:** passphrase field in the Cleaner options header; preview/detail heights reduced; 150% layout test asserts option rows, passphrase field, Cancel button and result card stay inside their containers. Cleaner backups dialog Game/option column widened to 290. Built-exe UI defect found and fixed during visual review: the initial passphrase row pushed the progress row and option text out of the card; fixed by moving the field into the header row.
+- **Signing notes:** `docs/SIGNING.md` lists legitimate unsigned/low-cost options (SignPath Foundation, Certum OSS, Azure Trusted Signing, Store/MSIX). No purchase, certificate or trust change was made; the exe remains unsigned.
+
+### Tests, build and visual review
+
+- Full suite: **263 tests**, `OK` (`Ran 263 tests in 39.181s`). `ruff check src tests --select F,E9` passed. Final build: `scripts\build.ps1` ran all 263 tests and built `dist\HWIdentitySandbox.exe` (14,992,033 bytes, 14.3 MB, version 1.5.0, unsigned).
+- `--version` returned `Hardware Identity Sandbox 1.5.0`. Headless `--mock-inventory --diagnostics --report-out` with a temporary data folder exited 0 and included `Build mode: frozen executable`, `Passphrase backup encryption: available (self-test ok)`, `Backup encryption: off; passphrase encryption: available; checksum: SHA-256` and the vTPM readiness detail. Logs and reports contained no raw physical identifiers.
+- **Packaged 1.5.0 visual review (100% scaling, 1920x1080 display, temp data folders only):**
+  - Mock inventory: Workspace page; generated a temporary profile; saved and edited a saved profile; Saved profiles and **Backups...** dialog showed one backup and `Integrity check: 1 verified, 0 legacy, 0 failed (1.1 KB)`.
+  - Host-mode read-only Cleaner scan listed 1 item (Robrun LocalLow logs, 669.8 KB) and did not clean anything.
+  - `--mock-cleaner` mode: Cleaner page showed the fixture Rust and Robrun items (14 files, 1.7 KB); typed a masked passphrase; **Clean selected** completed in about 650 ms, created a passphrase backup and refreshed the preview.
+  - Cleaner backups dialog: row showed `SHA-256 recorded` and `Passphrase`; detail showed encryption `passphrase (portable AES-256-GCM; the passphrase is not stored)` and original locations.
+  - **Verify all** opened the masked passphrase prompt; correct passphrase gave `Integrity check: 1 verified, 0 legacy, 0 locked, 0 failed`, wrong passphrase for restore gave an error result, backup kept. **Restore selected** opened the Yes/No confirmation and the passphrase prompt; correct passphrase restored all 14 files and removed the completed transaction folder (checked on disk).
+  - Wrong passphrase in the built exe now shows one message in the dialog: `Restore problem: No files were restored. The backup passphrase is incorrect, or the backup is damaged. The backup was kept and was not changed.` The backup row remained and a later correct attempt restored all files.
+  - **Folders...** dialog opened, listed no saved folders, showed Add Rust/Robrun folder, disabled Remove and Close. Session recovery after a forced process stop showed `Session recovery: 1 temporary profile(s) ... expired at startup`.
+  - Window resized to 1060x720, maximized to 1920x1032 and restored; steady-state screenshots showed no clipping. The app closed cleanly (WM_CLOSE and Close button), no process remained, and temp data folders were removed.
+  - **Not viewed in the packaged window:** the real-host Clean confirmation dialog (fixture mode skips it by design; covered by real-Tk tests), the folder picker dialog itself (only the Folders dialog was opened), the Error dialogs for short passphrase or failed jobs, and DPI above 100% by eye. Immediate post-click screenshots often caught a transient redraw frame; a second capture was clean.
+
+### Benchmark (median of 3 packaged runs; same 4,001-file fixture as 1.4.0)
+
+| Measurement | 1.2.0 | 1.3.0 | 1.4.0 | 1.5.0 | Note |
+|---|---:|---:|---:|---:|---|
+| Executable size | 10.75 MB | 10.56 MB | 10.6 MB | 14.3 MB | `cryptography` bundled; 14,992,033 bytes |
+| Cleaner scan | 914 ms | 933.8 ms | 693.8 ms | 933.9 ms | slower than 1.4.0 run; recorded as measured |
+| Cleanup + backup | 1,740 ms | 1,500.8 ms | 2,546.5 ms | 3,581.7 ms | no algorithm change explains the difference beyond machine load |
+| Restore | 1,850 ms | 1,543.3 ms | 3,656.1 ms | 5,489.4 ms | recorded as measured |
+| GUI window ready | 664 ms | 670.9 ms | 717.1 ms | 1,023.5 ms | larger archive + crypto import for diagnostics self-test |
+| GUI peak working set | 47.1 MB | 47.2 MB | 47.5 MB | 82.6 MB | `cryptography` loaded during startup diagnostics render |
+| Headless diagnostics | 875 ms / 36.4 MB | 961.8 ms / 36.5 MB | 897.0 ms / 36.7 MB | 1,411.2 ms / 71.6 MB | archive extraction + crypto self-test |
+
+These numbers are machine-specific and were not improved in 1.5.0. Passphrase encryption itself is explicit (only runs when a passphrase is supplied); the startup/memory increase comes from rendering diagnostics with the self-test at startup.
+
+### Remaining limits in 1.5.0
+
+- Performance and executable size regressed against 1.4.0 as measured above; no optimisation was attempted after the regression was observed.
+- Saved-profile backups still lack passphrase support; no password-strength meter; anyone with the passphrase can decrypt the backup.
+- Cancellation is between files only; a single large-file encryption/hash/move cannot be interrupted mid-step; encryption of a single huge file can block its job until done.
+- Real Hyper-V/vTPM execution, real non-100% DPI by eye, real Rust/Robrun layouts beyond the verified installs and the install fixtures, and non-English Windows remain unverified.
+- The packaged exe was not exercised against a real game folder with the real-host confirmation dialog; all clean operations used fixture data.
+- The executable is unsigned. No purchase or certificate was made.
+
+### Independent audit (1.5.0)
+
+See the audit result appended below after the final audit run.

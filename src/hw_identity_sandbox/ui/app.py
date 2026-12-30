@@ -115,6 +115,7 @@ class SandboxApp(tk.Tk):
         self._cb_tree: ttk.Treeview | None = None
         self._cb_detail: tk.Text | None = None
         self._cb_status_var = tk.StringVar(value="")
+        self._cb_status_sticky: str | None = None
         self._cb_buttons: dict[str, tk.Button] = {}
         self._folder_window: tk.Toplevel | None = None
         self._folder_tree: ttk.Treeview | None = None
@@ -771,6 +772,7 @@ class SandboxApp(tk.Tk):
         # ---- options
         options_card, oi = self._card(body, T.AMBER_BRIGHT)
         options_card.grid(row=0, column=0, sticky="ew")
+        self.cleaner_options_card = options_card
         top = tk.Frame(oi, bg=T.CARD)
         top.pack(fill="x")
         tk.Label(top, text="CLEANING OPTIONS", font=font(8, "bold"), bg=T.CARD, fg=T.AMBER).pack(side="left")
@@ -783,6 +785,39 @@ class SandboxApp(tk.Tk):
             padx=S(7),
             pady=S(2),
         ).pack(side="right")
+        pass_row = tk.Frame(top, bg=T.CARD)
+        pass_row.pack(side="left", padx=(S(18), 0))
+        tk.Label(
+            pass_row,
+            text="New backup passphrase (optional):",
+            font=font(8),
+            bg=T.CARD,
+            fg=T.MUTED,
+            anchor="w",
+        ).pack(side="left")
+        self.cleaner_passphrase_entry = tk.Entry(
+            pass_row,
+            textvariable=self.cleaner_passphrase_var,
+            show="*",
+            width=22,
+            font=font(8),
+            relief="flat",
+            bg=T.CARD,
+            fg=T.TEXT,
+            highlightthickness=1,
+            highlightbackground=T.BORDER,
+            highlightcolor=T.AMBER_BRIGHT,
+            insertbackground=T.TEXT,
+        )
+        self.cleaner_passphrase_entry.pack(side="left", padx=(S(6), S(6)), ipady=S(1))
+        tk.Label(
+            pass_row,
+            text="8+ characters. Leave empty to use the backup setting.",
+            font=font(8),
+            bg=T.CARD,
+            fg=T.MUTED,
+            anchor="w",
+        ).pack(side="left")
         options = tk.Frame(oi, bg=T.CARD)
         options.pack(fill="x", pady=(S(7), 0))
         self.cleaner_group_checks: list[tuple[tk.Checkbutton, tk.BooleanVar]] = []
@@ -826,40 +861,6 @@ class SandboxApp(tk.Tk):
                 wraplength=S(265),
             ).pack(fill="x", pady=(S(2), 0))
 
-        pass_row = tk.Frame(oi, bg=T.CARD)
-        pass_row.pack(fill="x", pady=(S(8), 0))
-        tk.Label(
-            pass_row,
-            text="New backup passphrase (optional):",
-            font=font(9),
-            bg=T.CARD,
-            fg=T.MUTED,
-            anchor="w",
-        ).pack(side="left")
-        self.cleaner_passphrase_entry = tk.Entry(
-            pass_row,
-            textvariable=self.cleaner_passphrase_var,
-            show="*",
-            width=24,
-            font=font(9),
-            relief="flat",
-            bg=T.CARD,
-            fg=T.TEXT,
-            highlightthickness=1,
-            highlightbackground=T.BORDER,
-            highlightcolor=T.AMBER_BRIGHT,
-            insertbackground=T.TEXT,
-        )
-        self.cleaner_passphrase_entry.pack(side="left", padx=(S(8), S(8)), ipady=S(3))
-        tk.Label(
-            pass_row,
-            text="8+ characters. Encrypts new cleaner backups for portable restore. Leave empty to use the backup setting.",
-            font=font(8),
-            bg=T.CARD,
-            fg=T.MUTED,
-            anchor="w",
-        ).pack(side="left", fill="x", expand=True)
-
         progress_row = tk.Frame(oi, bg=T.CARD)
         progress_row.pack(fill="x", pady=(S(8), 0))
         tk.Label(
@@ -886,7 +887,8 @@ class SandboxApp(tk.Tk):
 
         # ---- preview
         preview_card, pi = self._card(body, T.TEAL)
-        preview_card.grid(row=1, column=0, sticky="nsew", pady=(S(10), 0))
+        preview_card.grid(row=1, column=0, sticky="nsew", pady=(S(8), 0))
+        self.cleaner_preview_card = preview_card
         head = tk.Frame(pi, bg=T.CARD)
         head.pack(fill="x")
         tk.Label(head, text="CLEANUP PREVIEW", font=font(8, "bold"), bg=T.CARD, fg=T.TEAL).pack(side="left")
@@ -907,16 +909,17 @@ class SandboxApp(tk.Tk):
                 ("size", "Size", 78, False),
                 ("location", "Location", 250, True),
             ],
-            height=6,
+            height=5,
         )
-        self.cleaner_tree_frame.pack(fill="both", expand=True, pady=(S(8), S(6)))
+        self.cleaner_tree_frame.pack(fill="both", expand=True, pady=(S(6), S(5)))
         self.cleaner_tree.bind("<<TreeviewSelect>>", self._on_cleaner_select)
-        detail_frame, self.cleaner_detail_text = self._text_area(pi, height=4)
+        detail_frame, self.cleaner_detail_text = self._text_area(pi, height=3)
         detail_frame.pack(fill="x")
 
         # ---- result + backup
         result_card, ri = self._card(body, T.BLUE)
-        result_card.grid(row=2, column=0, sticky="ew", pady=(S(10), 0))
+        result_card.grid(row=2, column=0, sticky="ew", pady=(S(8), 0))
+        self.cleaner_result_card = result_card
         row = tk.Frame(ri, bg=T.CARD)
         row.pack(fill="x")
         left = tk.Frame(row, bg=T.CARD)
@@ -1468,6 +1471,7 @@ class SandboxApp(tk.Tk):
             if not proceed:
                 self.cleaner_status_var.set("Restore cancelled. No files were changed.")
                 return
+        self._cb_status_sticky = None
         self._cleaner_busy = True
         self._cleaner_scanning = False
         self._cleaner_cancellable = True
@@ -1514,6 +1518,10 @@ class SandboxApp(tk.Tk):
         self._render_cleaner()
         self._render_cleaner_backup_window()
         self._render_diagnostics()
+        self._cb_status_sticky = (
+            f"Restore problem: {result.message}" if result.errors or result.conflicts else None
+        )
+        self._render_cleaner_backup_window()
         self._on_cleaner_scan(auto=True)
 
     # ------------------------------------------------------------------ cleaner backups dialog
@@ -1568,7 +1576,7 @@ class SandboxApp(tk.Tk):
             table,
             [
                 ("created", "Created", 145, True),
-                ("groups", "Game / option", 130, False),
+                ("groups", "Game / option", 290, False),
                 ("files", "Files", 55, False),
                 ("size", "Content", 85, False),
                 ("stored", "Stored", 85, False),
@@ -1612,6 +1620,7 @@ class SandboxApp(tk.Tk):
     def _close_cleaner_backups(self) -> None:
         window = self._cleaner_backup_window
         self._cleaner_backup_window = None
+        self._cb_status_sticky = None
         self._cb_tree = None
         self._cb_detail = None
         self._cb_buttons = {}
@@ -1672,8 +1681,11 @@ class SandboxApp(tk.Tk):
         stored_total = sum(record.stored_bytes or record.size_bytes for record in backups)
         content_total = sum(record.size_bytes for record in backups)
         self._cb_status_var.set(
-            f"{len(backups)} backup(s) · {format_bytes(stored_total)} stored · "
-            f"{format_bytes(content_total)} original content. Existing files are never overwritten on restore."
+            self._cb_status_sticky
+            or (
+                f"{len(backups)} backup(s) · {format_bytes(stored_total)} stored · "
+                f"{format_bytes(content_total)} original content. Existing files are never overwritten on restore."
+            )
         )
         self._on_cb_select()
 
@@ -1734,6 +1746,7 @@ class SandboxApp(tk.Tk):
     def _on_cb_restore(self) -> None:
         if self._cleaner_busy or self._closing:
             return
+        self._cb_status_sticky = None
         backup_id = self._cb_selected_id()
         if backup_id is None:
             return
@@ -1756,7 +1769,7 @@ class SandboxApp(tk.Tk):
                 "restore", parent=self._cleaner_backup_window
             )
             if not proceed:
-                self._cb_status_var.set("Restore cancelled. No files were changed.")
+                self._cb_status_sticky = "Restore cancelled. No files were changed."
                 self._render_cleaner_backup_window()
                 return
         self._on_cleaner_restore(backup_id, passphrase=passphrase)
@@ -1764,6 +1777,7 @@ class SandboxApp(tk.Tk):
     def _on_cb_delete(self) -> None:
         if self._cleaner_busy or self._closing:
             return
+        self._cb_status_sticky = None
         backup_id = self._cb_selected_id()
         if backup_id is None:
             return
@@ -1821,6 +1835,7 @@ class SandboxApp(tk.Tk):
     def _on_cb_verify(self) -> None:
         if self._cleaner_busy or self._closing:
             return
+        self._cb_status_sticky = None
         passphrase: str | None = None
         if any(record.encryption == "passphrase" for record in self._cleaner_backups):
             proceed, passphrase = self._ask_backup_passphrase(
@@ -3496,10 +3511,11 @@ class SandboxApp(tk.Tk):
             pass
 
 
-def run_gui(data_dir: Path | str, *, mock_inventory: bool = False) -> int:
+def run_gui(data_dir: Path | str, *, mock_inventory: bool = False, mock_cleaner: bool = False) -> int:
     """Create the service and run the Tk main loop. Returns a process exit code."""
     enable_dpi_awareness()
     service: SandboxService | None = None
+    cleaner = None
     try:
         service = SandboxService(
             data_dir,
@@ -3507,6 +3523,10 @@ def run_gui(data_dir: Path | str, *, mock_inventory: bool = False) -> int:
             capability_provider=MockCapabilityProvider() if mock_inventory else None,
         )
         service.start()
+        if mock_cleaner:
+            from ..cleaner import create_mock_cleaner
+
+            cleaner = create_mock_cleaner(service.data_dir, sandbox_service=service, logger=service.logger)
     except Exception as exc:
         try:
             messagebox.showerror(APP_NAME, f"The application could not start.\n\n{exc}")
@@ -3517,7 +3537,7 @@ def run_gui(data_dir: Path | str, *, mock_inventory: bool = False) -> int:
         return 2
 
     try:
-        app = SandboxApp(service, mock_mode=mock_inventory)
+        app = SandboxApp(service, mock_mode=mock_inventory, cleaner=cleaner)
     except Exception as exc:
         service.logger.exception("Could not create the main window.")
         try:
