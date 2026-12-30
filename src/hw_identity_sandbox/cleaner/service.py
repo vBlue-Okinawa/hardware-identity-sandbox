@@ -129,15 +129,9 @@ def _check_cancel(cancel_event: threading.Event | None) -> None:
         raise CleanerCancelled("Cleaner scan was cancelled. No files were changed.")
 
 
-def _sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
-    digest = hashlib.sha256()
+def _sha256_file(path: Path) -> str:
     with open(path, "rb") as handle:
-        while True:
-            chunk = handle.read(chunk_size)
-            if not chunk:
-                break
-            digest.update(chunk)
-    return digest.hexdigest()
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def _safe_join(root: Path, relative: str) -> Path | None:
@@ -1003,57 +997,64 @@ class CleanerService:
             if not isinstance(expected_sha, str) or len(expected_sha) != 64:
                 expected_sha = None
             marked_encrypted = bool(item.get("encrypted", False))
+            plaintext: bytes | None = None
             try:
+                # Read the file once: detect encryption and, for plain backups,
+                # hash the same open handle without a second file open.
                 with open(backup, "rb") as handle:
                     head = handle.read(len(ENCRYPTED_MAGIC))
-            except OSError as exc:
-                errors.append(f"Could not read backup file for '{item['relative']}': {exc.strerror or exc}")
-                continue
-            encrypted = is_encrypted(head)
-            if marked_encrypted and not encrypted:
-                errors.append(
-                    f"Backup file for '{item['relative']}' is marked encrypted but is not an encrypted backup. "
-                    "It was not restored and the backup was kept."
-                )
-                continue
-            plaintext: bytes | None = None
-            if encrypted:
-                try:
-                    plaintext = unprotect_bytes(backup.read_bytes())
-                except (BackupCryptoError, OSError) as exc:
-                    errors.append(
-                        f"Could not decrypt backup file for '{item['relative']}': {exc} "
-                        "The backup was kept."
-                    )
-                    continue
-                if len(plaintext) != expected_size:
-                    errors.append(f"Backup file size mismatch for '{item['relative']}'; it was not restored.")
-                    continue
-                if expected_sha is not None and hashlib.sha256(plaintext).hexdigest().lower() != expected_sha.lower():
-                    errors.append(
-                        f"SHA-256 integrity check failed for '{item['relative']}'; it was not restored. "
-                        "The damaged backup was kept for inspection."
-                    )
-                    continue
-            else:
-                if backup_stat.st_size != expected_size:
-                    errors.append(f"Backup file size mismatch for '{item['relative']}'; it was not restored.")
-                    continue
-                if expected_sha is not None:
-                    try:
-                        actual_sha = _sha256_file(backup)
-                    except OSError as exc:
+                    encrypted = is_encrypted(head)
+                    if marked_encrypted and not encrypted:
                         errors.append(
-                            f"Could not verify backup file for '{item['relative']}': {exc.strerror or exc}. "
+                            f"Backup file for '{item['relative']}' is marked encrypted but is not an encrypted backup. "
                             "It was not restored and the backup was kept."
                         )
                         continue
-                    if actual_sha.lower() != expected_sha.lower():
-                        errors.append(
-                            f"SHA-256 integrity check failed for '{item['relative']}'; it was not restored. "
-                            "The damaged backup was kept for inspection."
-                        )
-                        continue
+                    if encrypted:
+                        raw = head + handle.read()
+                        try:
+                            plaintext = unprotect_bytes(raw)
+                        except BackupCryptoError as exc:
+                            errors.append(
+                                f"Could not decrypt backup file for '{item['relative']}': {exc} "
+                                "The backup was kept."
+                            )
+                            continue
+                        if len(plaintext) != expected_size:
+                            errors.append(
+                                f"Backup file size mismatch for '{item['relative']}'; it was not restored."
+                            )
+                            continue
+                        if (
+                            expected_sha is not None
+                            and hashlib.sha256(plaintext).hexdigest().lower() != expected_sha.lower()
+                        ):
+                            errors.append(
+                                f"SHA-256 integrity check failed for '{item['relative']}'; it was not restored. "
+                                "The damaged backup was kept for inspection."
+                            )
+                            continue
+                    else:
+                        if backup_stat.st_size != expected_size:
+                            errors.append(
+                                f"Backup file size mismatch for '{item['relative']}'; it was not restored."
+                            )
+                            continue
+                        if expected_sha is not None:
+                            handle.seek(0)
+                            actual_sha = hashlib.file_digest(handle, "sha256").hexdigest()
+                            if actual_sha.lower() != expected_sha.lower():
+                                errors.append(
+                                    f"SHA-256 integrity check failed for '{item['relative']}'; it was not restored. "
+                                    "The damaged backup was kept for inspection."
+                                )
+                                continue
+            except OSError as exc:
+                errors.append(
+                    f"Could not read backup file for '{item['relative']}': {exc.strerror or exc}. "
+                    "It was not restored and the backup was kept."
+                )
+                continue
             if not _parent_dirs_safe(root, source, link_cache):
                 errors.append(f"Skipped restore through a linked folder: {source}")
                 continue
@@ -1422,12 +1423,6 @@ class CleanerService:
                         break
                     try:
                         backup_stat = backup.stat()
-                        with open(backup, "rb") as handle:
-                            head = handle.read(len(ENCRYPTED_MAGIC))
-                        encrypted = is_encrypted(head)
-                        if bool(item.get("encrypted")) and not encrypted:
-                            problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' is marked encrypted but is not encrypted."
-                            break
                         expected_size = int(item.get("size", 0) or 0)
                         expected_sha = item.get("sha256")
                         if not isinstance(expected_sha, str) or len(expected_sha) != 64:
@@ -1436,25 +1431,36 @@ class CleanerService:
                             all_sha = False
                         else:
                             any_sha = True
-                        if encrypted:
-                            try:
-                                plaintext = unprotect_bytes(backup.read_bytes())
-                            except (BackupCryptoError, OSError) as exc:
-                                problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' cannot be decrypted: {exc}"
+                        with open(backup, "rb") as handle:
+                            head = handle.read(len(ENCRYPTED_MAGIC))
+                            encrypted = is_encrypted(head)
+                            if bool(item.get("encrypted")) and not encrypted:
+                                problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' is marked encrypted but is not encrypted."
                                 break
-                            if len(plaintext) != expected_size:
-                                problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' has the wrong size."
-                                break
-                            if expected_sha is not None and hashlib.sha256(plaintext).hexdigest().lower() != expected_sha.lower():
-                                problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' failed its SHA-256 check."
-                                break
-                        else:
-                            if backup_stat.st_size != expected_size:
-                                problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' has the wrong size."
-                                break
-                            if expected_sha is not None and _sha256_file(backup).lower() != expected_sha.lower():
-                                problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' failed its SHA-256 check."
-                                break
+                            if encrypted:
+                                try:
+                                    plaintext = unprotect_bytes(head + handle.read())
+                                except BackupCryptoError as exc:
+                                    problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' cannot be decrypted: {exc}"
+                                    break
+                                if len(plaintext) != expected_size:
+                                    problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' has the wrong size."
+                                    break
+                                if (
+                                    expected_sha is not None
+                                    and hashlib.sha256(plaintext).hexdigest().lower() != expected_sha.lower()
+                                ):
+                                    problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' failed its SHA-256 check."
+                                    break
+                            else:
+                                if backup_stat.st_size != expected_size:
+                                    problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' has the wrong size."
+                                    break
+                                if expected_sha is not None:
+                                    handle.seek(0)
+                                    if hashlib.file_digest(handle, "sha256").hexdigest().lower() != expected_sha.lower():
+                                        problem = f"Backup '{backup_id}' file '{item.get('relative', '?')}' failed its SHA-256 check."
+                                        break
                     except OSError as exc:
                         problem = f"Could not read backup '{backup_id}': {exc.strerror or exc}"
                         break
