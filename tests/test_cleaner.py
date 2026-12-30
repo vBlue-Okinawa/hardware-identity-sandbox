@@ -302,7 +302,7 @@ class DetectionValidationTests(CleanerTestBase):
         self.add_kept(custom_rust / "RustClient.exe", b"MZ-binary")
         self.add_kept(custom_rust / "temp" / "notes.txt", b"kept-note")
         self.add_kept(custom_rust / "cfg" / "client.cfg", b"kept-cfg")
-        custom_robrun.mkdir(parents=True, exist_ok=True)
+        self.add_kept(custom_robrun / "ROB RUN.exe", b"MZ-robrun")
         self.data_dir.mkdir(parents=True, exist_ok=True)
         (self.data_dir / "settings.json").write_text(
             json.dumps(
@@ -342,6 +342,32 @@ class DetectionValidationTests(CleanerTestBase):
         self.assertTrue(restored.ok, msg=restored.message)
         for path, data in self.expected_rust.items():
             self.assertEqual(path.read_bytes(), data)
+
+    def test_custom_rust_path_without_install_markers_is_ignored(self):
+        fake = self.root / "NotRust"
+        self.add_kept(fake / "temp" / "holiday.jpg", b"personal-photo")
+        self.add_kept(fake / "output_log.txt", b"not-a-rust-log")
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        (self.data_dir / "settings.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "custom_game_paths": {"rust": [str(fake)], "robrun": []},
+                }
+            ),
+            encoding="utf-8",
+        )
+        cleaner = self.make_cleaner(env={}, registry=FakeRegistry())
+        plan = cleaner.scan()
+        rust = next(item for item in plan.installations if item.group == GROUP_RUST)
+        self.assertNotIn("Custom path", rust.detected_by)
+        self.assertEqual(self._candidate_paths(plan, GROUP_RUST), set())
+        for path, data in self.kept.items():
+            self.assertEqual(path.read_bytes(), data)
+
+    def test_custom_environment_requires_explicit_registry_reader(self):
+        with self.assertRaises(ValueError):
+            CleanerService(self.data_dir, env={"TEMP": str(self.temp)})
 
     def test_host_verified_rust_root_logs_and_temp_cache_only(self):
         install = self.programs_x86 / "Steam" / "steamapps" / "common" / "Rust"
@@ -617,6 +643,50 @@ class BackupRestoreTests(CleanerTestBase):
         restored = cleaner.restore_backup()
         self.assertTrue(restored.ok, msg=restored.message)
         self.assertEqual(list(cleaner.transactions_dir.iterdir()), [])
+
+    def test_restore_prunes_older_cleaner_backups_after_full_restore(self):
+        self.add_game_fixture()
+        cleaner = self.make_cleaner()
+        first = cleaner.clean(cleaner.scan(), [GROUP_RUST])
+        self.assertTrue(first.backup_id)
+        write(self.temp / "Rust" / "second.tmp", b"second")
+        second = cleaner.clean(cleaner.scan(), [GROUP_RUST])
+        self.assertTrue(second.backup_id)
+        write(self.temp / "Rust" / "third.tmp", b"third")
+        third = cleaner.clean(cleaner.scan(), [GROUP_RUST])
+        self.assertTrue(third.backup_id)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        (self.data_dir / "settings.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "backups": {"max_age_days": 30, "max_backups": 1, "max_total_mb": 200},
+                    "custom_game_paths": {"rust": [], "robrun": []},
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.assertEqual(len(cleaner.list_backups()), 3)
+        restored = cleaner.restore_backup(third.backup_id)
+        self.assertTrue(restored.ok, msg=restored.message)
+        backups = cleaner.list_backups()
+        self.assertEqual([record.backup_id for record in backups], [second.backup_id])
+
+    def test_service_policy_update_prunes_attached_cleaner_backups(self):
+        self.add_game_fixture()
+        service = self.make_sandbox_service()
+        service.start()
+        cleaner = self.make_cleaner(sandbox_service=service)
+        service.cleaner = cleaner
+        first = cleaner.clean(cleaner.scan(), [GROUP_RUST])
+        self.assertTrue(first.backup_id)
+        write(self.temp / "Rust" / "second.tmp", b"second")
+        second = cleaner.clean(cleaner.scan(), [GROUP_RUST])
+        self.assertTrue(second.backup_id)
+        self.assertEqual(len(cleaner.list_backups()), 2)
+        removed = service.update_backup_policy(max_age_days=30, max_backups=1, max_total_mb=200)
+        self.assertEqual(removed, 1)
+        self.assertEqual([record.backup_id for record in cleaner.list_backups()], [second.backup_id])
 
     def test_cleaner_prune_never_removes_unfinished_transactions(self):
         cleaner = self.make_cleaner()

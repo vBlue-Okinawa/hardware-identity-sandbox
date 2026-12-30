@@ -202,6 +202,11 @@ class CleanerService:
         registry_reader=None,
         logger=None,
     ) -> None:
+        if env is not None and registry_reader is None:
+            raise ValueError(
+                "A custom environment must also pass registry_reader (for example an empty fake). "
+                "Passing env alone does not isolate fixture scans from the real Windows registry."
+            )
         self.data_dir = Path(data_dir).expanduser()
         self.sandbox_service = sandbox_service
         self.logger = logger or getattr(sandbox_service, "logger", None)
@@ -996,6 +1001,10 @@ class CleanerService:
             )
             self._last_restore = result
             self._log("info", "Cleaner restore %s: %s", selected.backup_id, message)
+            if not remaining and not errors:
+                pruned = self.prune_backups()
+                if pruned:
+                    self._log("info", "Removed %d expired cleaner backup(s) after restore.", pruned)
             return result
 
     # ------------------------------------------------------------------ reports

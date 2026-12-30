@@ -432,11 +432,13 @@ class ProfileStore:
             raise StorageError(f"Could not delete the saved profile: {exc}") from exc
 
     # ------------------------------------------------------------------ saved-profile backups
-    def backup_saved(self, profile_id: str, *, reason: str) -> ProfileBackupRecord | None:
+    def backup_saved(self, profile_id: str, *, reason: str, prune: bool = True) -> ProfileBackupRecord | None:
         """Copy the current saved profile into the backup folder before a change.
 
         The backup stores a SHA-256 checksum of the profile data. After the
-        write, the configured retention policy is applied automatically.
+        write, the configured retention policy is applied automatically unless
+        ``prune=False``; restore uses that to keep the selected backup until the
+        restored profile has been written.
         """
         if reason not in _PROFILE_BACKUP_REASONS:
             raise ValueError(f"Unsupported profile backup reason: {reason!r}")
@@ -467,7 +469,8 @@ class ProfileStore:
             size_bytes = backup_path.stat().st_size
         except OSError:
             size_bytes = 0
-        self.prune_profile_backups()
+        if prune:
+            self.prune_profile_backups()
         return ProfileBackupRecord(
             backup_id=backup_id,
             profile_id=profile.profile_id,
@@ -668,7 +671,9 @@ class ProfileStore:
         _record, profile = self._parse_profile_backup(selected.path)
         target = self._profile_path(profile.profile_id)
         if target.exists():
-            self.backup_saved(profile.profile_id, reason="restore")
+            # Keep pruning off here: a tight retention limit must not remove the
+            # selected backup before the restored profile has been written.
+            self.backup_saved(profile.profile_id, reason="restore", prune=False)
         atomic_write_json(target, profile.to_dict())
         try:
             selected.path.unlink()

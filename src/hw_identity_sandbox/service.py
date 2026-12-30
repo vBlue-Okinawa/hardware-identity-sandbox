@@ -536,7 +536,10 @@ class SandboxService:
                 policy.max_total_mb,
                 removed,
             )
-            return removed
+        # Call the cleaner after releasing the service lock to avoid lock-order
+        # inversion with cleaner jobs, which can call sandbox-service methods.
+        cleaner_removed = self._prune_cleaner_backups(policy)
+        return removed + cleaner_removed
 
     def prune_profile_backups(self) -> int:
         """Apply the active retention policy now. Returns the count removed."""
@@ -544,9 +547,25 @@ class SandboxService:
             self._require_started()
             removed = self.store.prune_profile_backups()
             self._drain_store_warnings()
+            policy = self.store.backup_policy
             if removed:
                 self.logger.info("Removed %d expired saved-profile backup(s).", removed)
-            return removed
+        cleaner_removed = self._prune_cleaner_backups(policy)
+        return removed + cleaner_removed
+
+    def _prune_cleaner_backups(self, policy: BackupPolicy) -> int:
+        """Apply the same retention policy to cleaner backups when a cleaner is attached."""
+        cleaner = self.cleaner
+        if cleaner is None:
+            return 0
+        try:
+            removed = cleaner.prune_backups(policy)
+        except Exception:
+            self.logger.exception("Could not prune cleaner backups.")
+            return 0
+        if removed:
+            self.logger.info("Removed %d expired cleaner backup(s).", removed)
+        return removed
 
     def verify_profile_backups(self) -> BackupIntegrityReport:
         """Check all saved-profile backups for checksum and format integrity."""

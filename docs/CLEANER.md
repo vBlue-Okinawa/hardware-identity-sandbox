@@ -109,7 +109,7 @@ Backup and transaction IDs use a microsecond timestamp plus a random suffix. The
 - If a file is locked or permission is denied, that file is reported as an error and stays in place. Other files are still cleaned.
 - Restore (Restore last backup) checks the backed-up file size against the manifest, then moves files back only if the original path is free. A size mismatch is reported as an error and the file stays backed up. If something already exists at the original path, it is left untouched and reported as a conflict. Remaining backup items stay available for another restore.
 - After a full restore with no errors, the transaction is marked `restored` and its folder is removed, so it no longer appears in the active backup count.
-- Retention: saved-profile and Cleaner backups share the policy in `<data dir>\settings.json` (default 30 days, 100 backups, 200 MB total; `0` disables one limit; the newest backup is always kept). Cleaner backups prune after each completed cleanup and restore. A backup with restore conflicts stays until the conflict is resolved and the folder is removed.
+- Retention: saved-profile and Cleaner backups share the policy in `<data dir>\settings.json` (default 30 days, 100 backups, 200 MB total; `0` disables one limit; the newest backup is always kept). Cleaner backups prune after each completed cleanup, after a full restore with no errors, when the policy changes in the Backups manager and when **Remove expired now** is used. A backup with restore conflicts stays until the conflict is resolved and the folder is removed.
 
 ### Interrupted cleanup recovery
 
@@ -127,7 +127,11 @@ Temporary sandbox profiles are expired without a file backup. They are temporary
 - Opening the Cleaner tab starts a target scan automatically.
 - All three options are selected by default. One click on **Clean selected** performs the cleanup.
 - Rust and Robrun are detected automatically; no folder selection is required.
-- Advanced filtering is intentionally small: unchecking an option is the only scan option. Custom install directories are read from `settings.json` under `custom_game_paths.rust` and `custom_game_paths.robrun`; there is no folder-picker dialog. Uninstall entries, Steam registry roots and `libraryfolders.vdf` are used automatically.
+- Advanced filtering is intentionally small: unchecking an option is the only scan option. Custom install directories are read from `settings.json` under `custom_game_paths.rust` and `custom_game_paths.robrun`; there is no folder-picker dialog. A custom Rust folder is used only when it contains `RustClient.exe` or `RustClient_Data`; a custom Robrun folder must contain a Robrun executable or `_Data` folder and helps detection only. Uninstall entries, Steam registry roots and `libraryfolders.vdf` are used automatically.
+
+## Fixture and QA isolation
+
+`CleanerService(env=...)` overrides folder locations but does **not** disable real registry reads by itself. The constructor rejects that combination unless `registry_reader` is also supplied. Tests, benchmarks and QA scripts must pass an empty or fake `registry_reader` together with a temporary `env` and data folder. Never call `clean()` on a plan made with the real registry outside an explicit user request.
 
 ## Sandbox integration
 

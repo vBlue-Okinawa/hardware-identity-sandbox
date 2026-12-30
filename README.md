@@ -147,7 +147,7 @@ Saved-profile edits and deletion are reversible:
 - Select **Backups...** to open the backup manager. It lists every backup with profile name, time, reason, size and integrity. Select a backup to **Restore selected** or **Delete selected**, or use **Verify all**. Restore backs up the replaced version first, so the restore can also be undone.
 - Retention limits are shared by saved-profile and Cleaner backups. Defaults are 30 days, 100 backups and 200 MB total. `0` disables one limit. The newest backup is always kept. Limits can be edited in the backup manager or in `settings.json`; expired backups are removed automatically after backup, restore and cleanup, and **Remove expired now** applies limits immediately.
 - Saved-profile backups include a SHA-256 checksum. A restore rejects a checksum mismatch. Backups made by version 1.2.0 have no checksum; they stay readable and show as **Legacy**.
-- `settings.json` also accepts custom game paths: `{"custom_game_paths": {"rust": ["D:\\Games\\Rust"], "robrun": []}}`. Invalid settings fall back to defaults and add a Diagnostics warning.
+- `settings.json` also accepts custom game paths: `{"custom_game_paths": {"rust": ["D:\\Games\\Rust"], "robrun": []}}`. Invalid settings fall back to defaults and add a Diagnostics warning. A custom Rust path is used only when it contains `RustClient.exe` or `RustClient_Data`; a custom Robrun path needs a Robrun executable or `_Data` folder and helps detection only.
 
 ### Compatibility
 
@@ -311,9 +311,9 @@ The workspace root also contains an unrelated `rust-monitor/` folder that was pr
 
 At version 1.3.0 (2026-12-30):
 
-- **147 automated tests pass** with mock hardware data, mock game folders and temporary folders (`Ran 147 tests ... OK`). Static check `ruff --select F,E9` passes.
-- Backup management is covered by tests: checksum creation and verification, legacy backups, checksum mismatch rejection, retention by age/count/size, newest-backup protection, automatic pruning after backup and restore, selected restore, delete, policy validation and the Backups manager dialog.
-- Build 1.3.0: `scripts\build.ps1` ran all 147 tests and rebuilt `dist\HWIdentitySandbox.exe` (10.56 MB, version 1.3.0, unsigned). `--version` returned `Hardware Identity Sandbox 1.3.0`. Headless `--mock-inventory --diagnostics --report-out` returned exit 0 and included `Build mode: frozen executable`, backup policy/storage/integrity lines and vTPM readiness detail.
+- **154 automated tests pass** with mock hardware data, mock game folders and temporary folders (`Ran 154 tests ... OK`). Static check `ruff --select F,E9` passes.
+- Backup management is covered by tests: checksum creation and verification, legacy backups, checksum mismatch rejection, retention by age/count/size, newest-backup protection, automatic pruning after backup and restore, restore ordering under tight limits, selected restore, delete, policy validation and the Backups manager dialog.
+- Build 1.3.0: `scripts\build.ps1` ran all 154 tests and rebuilt `dist\HWIdentitySandbox.exe` (11,073,197 bytes, 10.56 MB, version 1.3.0, unsigned). `--version` returned `Hardware Identity Sandbox 1.3.0`. Headless `--mock-inventory --diagnostics --report-out` returned exit 0 and included `Build mode: frozen executable`, backup policy/storage/integrity lines and vTPM readiness detail.
 - The final executable was inspected in a real window at 1280x860, 100% scaling. The **Backups...** dialog, status line, selection buttons, **Verify all** (`4 verified, 0 legacy, 0 failed`), Saved profiles, Compatibility and Diagnostics pages were checked. The Cleaner fixture run cleaned and restored 2 fixture files (3.0 KB) and removed the restored backup folder.
 - Real read-only scan on this host: detected Rust at `C:\Program Files (x86)\Steam\steamapps\common\Rust` from the uninstall entry, with `output_log.txt` (34 KB) and `temp` downloaded media cache (101 files, 45.2 MB). Robrun LocalLow logs: 2 files (669.8 KB). No real game file was cleaned.
 - Host readiness on the real host: edition `Core`, Hyper-V `NotInstalled`, 9 of 10 required cmdlets missing (`New-SelfSignedCertificate` is present), not ready.
@@ -332,7 +332,7 @@ Detailed results and a manual verification checklist are in [docs/TESTING.md](do
 - The UI was visually reviewed at 100% scaling on a 1280x860 window. A programmatic layout test covers 150% scaling, but higher DPI values were not visually checked.
 - The executable is unsigned and has no installer or auto-update.
 - vTPM provisioning is tailored to Hyper-V. Windows Home has no supported Hyper-V alternative. Other virtualisation products are not implemented; the `TpmConfig.backend` field exists so a future provider can be added.
-- Cleaner cleanup rules are conservative. Custom game folders are configured in `settings.json`; there is no folder-picker dialog. Robrun support covers `Robrun`, `Rob Run`, `ROB RUN` and `ROBRUN` folders, uninstall entries and direct logs under `LocalLow\Kefir\ROB RUN`. Only direct logs there are targeted; settings, saves, `Media`, `Sentry` and game install files stay protected. Real Rust/Robrun installations were not cleaned during QA.
+- Cleaner cleanup rules are conservative. Custom game folders are configured in `settings.json` and must contain recognizable install markers; there is no folder-picker dialog. Robrun support covers `Robrun`, `Rob Run`, `ROB RUN` and `ROBRUN` folders, uninstall entries and direct logs under `LocalLow\Kefir\ROB RUN`. Only direct logs there are targeted; settings, saves, `Media`, `Sentry` and game install files stay protected. Real Rust/Robrun installations were not cleaned during QA.
 - Revo Uninstaller is not installed on the development machine. No side-by-side performance or manual-interaction comparison was measured, so no claim is made.
 - Cleaner backups are not encrypted. They are pruned by the shared retention policy; a backup with restore conflicts stays until the user resolves them.
 - Session recovery expires stale temporary profiles and reports notes; it does not resume an interrupted editing session.

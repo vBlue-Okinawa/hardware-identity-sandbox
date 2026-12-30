@@ -228,6 +228,18 @@ class CapabilityTests(unittest.TestCase):
         self.assertFalse(host.vtpm_host_ready)
         self.assertIn("slat", vtpm_readiness_reason(host).lower())
 
+    def test_present_hypervisor_overrides_legacy_disabled_virtualization_flag(self):
+        payload = self.base_payload()
+        payload["hyperv_service"] = "Running"
+        payload["edition_id"] = "Professional"
+        payload["hyperv_cmdlets_missing"] = []
+        payload["hypervisor_present"] = True
+        payload["virtualization_firmware_enabled"] = False
+        payload["slat_supported"] = False
+        host = normalize_capability_payload(payload)
+        self.assertTrue(host.cpu_virtualization_ready)
+        self.assertTrue(host.vtpm_host_ready)
+
     def test_old_windows_build_is_not_ready(self):
         payload = self.base_payload()
         payload["build"] = "9000"

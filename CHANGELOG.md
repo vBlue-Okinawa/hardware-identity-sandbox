@@ -9,15 +9,19 @@ All notable changes to Hardware Identity Sandbox. Version numbers match the appl
 - Added `<data_dir>/settings.json` with a shared backup retention policy (`max_age_days=30`, `max_backups=100`, `max_total_mb=200`; `0` disables one limit). The newest backup is always kept.
 - Saved-profile and Cleaner backups now prune automatically after a backup is created, after a restore and after a cleanup. Invalid settings fall back to defaults with a warning.
 - Saved-profile backups store a SHA-256 checksum (`profile_sha256`). Restore rejects a backup with a checksum mismatch. Legacy 1.2.0 backups without a checksum stay readable and are labelled "Legacy" instead of "Verified".
+- Restore defers backup pruning until after the restored profile is written, so a tight retention limit cannot remove the selected backup before write or cause a false cleanup warning.
+- `max_backups` in `settings.json` rejects fractional values with a warning instead of silently truncating.
 - Saved-profile backup records include size and verification state. Added `verify_profile_backups`, `delete_profile_backup`, `prune_profile_backups` and `update_backup_policy` to the store and service.
 - Added **Backups...** on the Saved profiles page. The manager lists every backup, restores or deletes the selected backup, runs **Verify all**, edits retention limits and runs **Remove expired now**.
-- Cleaner backups use a flat `files/<index:05d>-<basename>` layout. Restore verifies the backed-up file size against the manifest before moving it. Fully restored transaction folders are removed.
+- Cleaner backups use a flat `files/<index:05d>-<basename>` layout. Restore verifies the backed-up file size against the manifest before moving it. Fully restored transaction folders are removed, and older cleaner backups prune after a full restore, after cleanup, on a policy change and on **Remove expired now**.
+- Cleaner backup policy and custom path counts appear in the Diagnostics report.
 - Backup and transaction IDs use microsecond timestamps plus a random suffix for deterministic newest-first ordering.
 
 ### Game Cleaner
 
 - Rust detection now reads Steam's `SteamPath` (HKCU) and `HKLM\SOFTWARE\WOW6432Node\Valve\Steam\InstallPath`, plus `libraryfolders.vdf` in `steamapps` and `config`.
-- Added custom installation directories from `settings.json` (`custom_game_paths.rust` and `custom_game_paths.robrun`).
+- Added custom installation directories from `settings.json` (`custom_game_paths.rust` and `custom_game_paths.robrun`). Custom Rust paths must contain `RustClient.exe` or `RustClient_Data`; custom Robrun paths must contain a Robrun executable or `_Data` folder. Custom Robrun paths help detection only; cleanup stays on verified data/log rules.
+- `CleanerService` rejects a custom `env` without an explicit `registry_reader`. This stops fixture or QA scripts from accidentally reading the real registry and cleaning real install paths.
 - Added host-verified Rust rules: `output_log*.txt` directly in the install root (not recursive) and downloaded media cache in `<Rust install>\temp` (`*.webm`, `*.png`, `*.jpg`, `*.jpeg`, not recursive).
 - Optimised scanning: one `stat` per file, cached link checks for parent folders, and fewer allocations. Scan allocation peak dropped from 0.89 MB to 0.41 MB.
 - Cleaner backup policy and custom path counts appear in the Diagnostics report.
@@ -26,7 +30,7 @@ All notable changes to Hardware Identity Sandbox. Version numbers match the appl
 ### Hardware identity and compatibility
 
 - `HYPERV_REQUIRED_CMDLETS` now has 10 entries and includes `New-SelfSignedCertificate`. The provisioning script preflight checks all 10 and reports the missing names.
-- Readiness now also requires a supported Windows build (Windows 10 or newer) and checks firmware virtualization and SLAT. Unknown values are not treated as failures; explicit `False` blocks readiness with a specific message.
+- Readiness now also requires a supported Windows build (Windows 10 or newer) and checks firmware virtualization and SLAT. Unknown values are not treated as failures; explicit `False` blocks readiness with a specific message, unless a hypervisor is already present (then the legacy firmware flag is ignored).
 - Added `vtpm_readiness_reason()` as the single source for readiness text used by the Compatibility page, the vTPM callout and diagnostics. It states that Windows Home has no supported Hyper-V alternative.
 - Compatibility warns about old Windows builds and unavailable CPU virtualization/SLAT.
 - Diagnostics includes backup policy, backup storage, integrity results, startup recovery details and vTPM readiness detail. Startup recovery notes are shown as a toast.
@@ -50,7 +54,7 @@ All notable changes to Hardware Identity Sandbox. Version numbers match the appl
 
 ### Tests and documentation
 
-- Test suite grew from 125 to 147 tests. Added coverage for backup policy, checksums, legacy backups, pruning, verify/delete, backup manager dialog, Steam registry detection, custom paths, Rust `temp` cache and root logs, size-mismatch restore, 10 cmdlets, CPU virtualization/SLAT, old Windows builds, generation collisions and invalid delete IDs.
+- Test suite grew from 125 to 154 tests. Added coverage for backup policy, checksums, legacy backups, pruning, verify/delete, backup manager dialog, restore ordering under tight retention, Steam registry detection, custom paths and marker validation, Rust `temp` cache and root logs, size-mismatch restore, cleaner prune after restore and policy change, fixture registry guard, 10 cmdlets, CPU virtualization/SLAT and present-hypervisor override, old Windows builds, generation collisions and invalid delete IDs.
 - Version 1.3.0 is used in `__init__.py`, `pyproject.toml`, `packaging/version_info.txt` and the documentation.
 - Added this changelog. Updated README, architecture, Cleaner, testing, QA report, vTPM notes and AI handover.
 

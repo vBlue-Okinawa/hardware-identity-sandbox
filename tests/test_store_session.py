@@ -8,7 +8,7 @@ from pathlib import Path
 from hw_identity_sandbox.errors import ProfileFormatError, StorageError
 from hw_identity_sandbox.generator import ProfileGenerator
 from hw_identity_sandbox.models import Lifetime
-from hw_identity_sandbox.settings import BackupPolicy
+from hw_identity_sandbox.settings import AppSettings, BackupPolicy
 from hw_identity_sandbox.store import InstanceLock, ProfileStore
 
 
@@ -123,6 +123,23 @@ class StoreSessionTests(unittest.TestCase):
         self.assertEqual(again, edited)
         self.assertEqual(self.store.load_saved(profile.profile_id), edited)
 
+    def test_restore_with_tight_retention_keeps_selected_backup_until_written(self):
+        profile = ProfileGenerator(rng=random.Random(19)).generate(lifetime=Lifetime.SAVED)
+        self.store.save_saved(profile)
+        backup = self.store.backup_saved(profile.profile_id, reason="edit")
+        edited = replace(profile, name="Edited")
+        self.store.save_saved(edited)
+        self.store.update_backup_policy(BackupPolicy(max_age_days=30, max_backups=1, max_total_mb=200))
+        restored = self.store.restore_profile_backup(backup.backup_id)
+        self.assertEqual(restored, profile)
+        self.assertEqual(self.store.load_saved(profile.profile_id), profile)
+        backups = self.store.list_profile_backups()
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].reason, "restore")
+        self.assertFalse(any("could not remove the used backup" in warning for warning in self.store.take_warnings()))
+        again = self.store.restore_profile_backup()
+        self.assertEqual(again, edited)
+
     def test_saved_profile_backup_delete_and_restore(self):
         profile = ProfileGenerator(rng=random.Random(9)).generate(lifetime=Lifetime.SAVED)
         self.store.save_saved(profile)
@@ -236,6 +253,13 @@ class StoreSessionTests(unittest.TestCase):
         self.assertFalse(self.store.delete_profile_backup(first.backup_id))
         records = self.store.list_profile_backups()
         self.assertEqual([record.backup_id for record in records], [second.backup_id])
+
+    def test_integer_backup_setting_rejects_fraction_with_warning(self):
+        settings, warnings = AppSettings.from_dict(
+            {"schema_version": 1, "backups": {"max_backups": 1.5}, "custom_game_paths": {}}
+        )
+        self.assertEqual(settings.backup_policy.max_backups, 100)
+        self.assertTrue(any("max_backups" in warning for warning in warnings))
 
     def test_settings_file_loads_custom_paths_and_rejects_bad_values(self):
         custom = Path(self._temp.name) / "Games" / "Rust"

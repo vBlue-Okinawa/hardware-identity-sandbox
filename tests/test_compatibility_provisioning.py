@@ -102,7 +102,11 @@ class CompatibilityTests(unittest.TestCase):
         self.assertEqual(overall_status(checks)[0], WARN)
 
     def test_disabled_firmware_virtualization_blocks_vtpm_plan(self):
-        host = replace(host_caps(service="Running"), virtualization_firmware_enabled=False)
+        host = replace(
+            host_caps(service="Running"),
+            hypervisor_present=False,
+            virtualization_firmware_enabled=False,
+        )
         checks = build_compatibility_report(host, self.inventory, self.profile)
         statuses = {check.check_id: check.status for check in checks}
         self.assertEqual(statuses["host_hyperv"], WARN)

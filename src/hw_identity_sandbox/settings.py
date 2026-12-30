@@ -26,10 +26,25 @@ def _positive_number(value: Any, default: float, *, integer: bool = False) -> tu
     """Return a validated non-negative number and whether the input was valid."""
     if isinstance(value, bool) or value is None:
         return default, False
-    try:
-        number = int(value) if integer else float(value)
-    except (TypeError, ValueError):
-        return default, False
+    if integer:
+        if isinstance(value, int):
+            number: float | int = value
+        elif isinstance(value, float):
+            if not math.isfinite(value) or not value.is_integer():
+                return default, False
+            number = int(value)
+        elif isinstance(value, str):
+            try:
+                number = int(value.strip())
+            except ValueError:
+                return default, False
+        else:
+            return default, False
+    else:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return default, False
     if isinstance(number, float) and not math.isfinite(number):
         return default, False
     if number < 0:

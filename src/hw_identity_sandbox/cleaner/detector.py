@@ -180,6 +180,29 @@ def _existing_dir(path: Path) -> bool:
         return False
 
 
+def _looks_like_rust_install(path: Path) -> bool:
+    """Require a real Rust install marker before install-root/temp rules apply."""
+    if not _existing_dir(path):
+        return False
+    try:
+        return (path / "RustClient.exe").is_file() or (path / "RustClient_Data").is_dir()
+    except OSError:
+        return False
+
+
+def _looks_like_robrun_install(path: Path) -> bool:
+    """Require a Robrun executable or Unity data folder for custom paths."""
+    if not _existing_dir(path):
+        return False
+    for variant in ROBRUN_NAMES:
+        try:
+            if (path / f"{variant}.exe").is_file() or (path / f"{variant}_Data").is_dir():
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def _path_key(path: Path) -> str:
     return os.path.normcase(os.path.abspath(str(path)))
 
@@ -215,7 +238,7 @@ def _read_steam_libraries(env: EnvironmentPaths, steam_roots: tuple[Path, ...] |
             except OSError:
                 continue
             for match in re.finditer(r'"path"\s+"([^"]+)"', text, flags=re.IGNORECASE):
-                raw = match.group(1).replace("\\\\", "\\").replace("\\\\", "/")
+                raw = match.group(1).replace("\\\\", "\\")
                 path = Path(raw)
                 path_key = _path_key(path)
                 if _existing_dir(path) and path_key not in seen_libraries:
@@ -259,7 +282,9 @@ def detect_installations(
         if location:
             add_rust_install(Path(location), "Uninstall entry")
     for path in custom.get(GROUP_RUST, ()):
-        add_rust_install(Path(path), "Custom path")
+        candidate = Path(path)
+        if _looks_like_rust_install(candidate):
+            add_rust_install(candidate, "Custom path")
     if env.local_appdata is not None:
         data_dir = env.local_appdata / "Rust"
         if _existing_dir(data_dir):
@@ -294,7 +319,9 @@ def detect_installations(
         if location:
             add_robrun_install(Path(location), "Uninstall entry")
     for path in custom.get(GROUP_ROBRUN, ()):
-        add_robrun_install(Path(path), "Custom path")
+        candidate = Path(path)
+        if _looks_like_robrun_install(candidate):
+            add_robrun_install(candidate, "Custom path")
     for variant in ROBRUN_NAMES:
         if env.local_appdata is not None:
             add_robrun_install(env.local_appdata / "Programs" / variant, "Local app folder")
@@ -411,6 +438,10 @@ def build_rules(
     rust_install = next((item for item in installations if item.group == GROUP_RUST), None)
     if rust_install is not None:
         for install_path in rust_install.install_paths:
+            if not _looks_like_rust_install(install_path):
+                # A registry or custom path can point at any folder. Only a
+                # folder with Rust install markers gets install-root/temp rules.
+                continue
             add(
                 "rust_install_logs",
                 GROUP_RUST,
@@ -538,4 +569,4 @@ def build_installations(
     try:
         return detect_installations(env, entries, steam_roots=steam_roots, custom_paths=custom_paths)
     except Exception:
-        return detect_installations(env, entries, steam_roots=steam_roots)
+        return detect_installations(env, entries, steam_roots=steam_roots, custom_paths=custom_paths)

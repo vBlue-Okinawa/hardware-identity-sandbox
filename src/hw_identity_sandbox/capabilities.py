@@ -181,7 +181,14 @@ class HostCapabilities:
 
     @property
     def cpu_virtualization_ready(self) -> bool:
-        """False only when firmware virtualization or SLAT is explicitly unavailable."""
+        """False only when firmware virtualization or SLAT is explicitly unavailable.
+
+        When a hypervisor is already present, Win32_Processor can report
+        VirtualizationFirmwareEnabled=False even on a healthy Hyper-V host, so
+        the running hypervisor takes precedence over that legacy flag.
+        """
+        if self.hypervisor_present:
+            return True
         return self.virtualization_firmware_enabled is not False and self.slat_supported is not False
 
     @property
